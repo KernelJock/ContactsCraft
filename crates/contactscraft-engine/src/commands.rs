@@ -18,6 +18,33 @@ use uuid::Uuid;
 /// Maximum accounts allowed per cloud provider (soft cap matching V1).
 pub const MAX_ACCOUNTS_PER_PROVIDER: usize = 5;
 
+/// Per-account outcome recorded inside a grouped sync Activity Log event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityAccountSummary {
+    pub account_id: String,
+    pub account_name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub pulled: usize,
+    #[serde(default)]
+    pub pushed: usize,
+    #[serde(default)]
+    pub deleted: usize,
+    #[serde(default)]
+    pub conflicts: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Named contact affected by a sync or bulk operation in the Activity Log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityContactRef {
+    pub action: String,
+    pub contact_name: String,
+}
+
 /// Redacted activity log entry recorded on mutations and sync cycles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityEvent {
@@ -31,6 +58,10 @@ pub struct ActivityEvent {
     pub counts: BTreeMap<String, usize>,
     #[serde(default)]
     pub field_changes: Vec<AuditFieldChange>,
+    #[serde(default)]
+    pub account_summaries: Vec<ActivityAccountSummary>,
+    #[serde(default)]
+    pub affected_contacts: Vec<ActivityContactRef>,
 }
 
 /// Supported file export formats.

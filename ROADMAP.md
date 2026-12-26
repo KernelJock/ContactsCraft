@@ -1,26 +1,144 @@
 # ContactsCraft Roadmap
 
-ContactsCraft is a local-first, open-source contact manager, multi-provider sync bridge, deduplication workspace, and backup hub.
+## Product Vision & Guardrails
 
-## Current Milestone (v0.1 — Local Hub, Multi-Account Sync & Desktop Releases)
-- **Local-First Hub:** React + TypeScript SPA (`app/`) backed by a local FastAPI bridge (`bridge/`) storing canonical contacts, groups, tombstones, and sync state atomically in `hub_state.json`.
-- **Multi-Provider Sync &amp; Isolation:** `Local macOS Contacts` (`Contacts.framework`), `Apple iCloud CardDAV`, `Google Contacts` (People API), and `Microsoft 365` (Graph API), with multi-account support (soft cap of 5 per cloud provider), read-only cloud counts before initial sync, **Selective Sync / Group Scoping**, and **Work / Personal / Shared** account &amp; contact isolation.
-- **Sync Safety, Bulk Editing &amp; Background Sync:** **Sync Dry-Run Preview** before committing changes, **90-Day Trash** recovery, **Bulk Field Editing** (Company, Title, Profile, Pin, Groups, Notes) with automatic `.vcf` backups, and cross-platform **Menu Bar / System Tray** quick-access with scheduled quiet background sync.
-- **Merge & Fix + Safety:** 3-way baseline echo suppression, Union-Find duplicate clustering (`E.164` + email + swapped/fuzzy names), side-by-side merge preview with field pickers, batch Merge All Exact Matches, remote-duplicate tombstone cleanup, single-contact hygiene fixes, mass-deletion guard, and automatic `.vcf` snapshots.
-- **Cross-Platform Desktop Packaging & CI:** Signed & Apple-notarized macOS `.dmg` (`NSContactsUsageDescription` + AddressBook entitlement), Windows `.zip`, and Linux `.tar.gz` bundles built and published via GitHub Actions (`.github/workflows/ci.yml`), backed by a 37-test synthetic suite (`bridge/tests/`).
+- **Goal:** Become the best free, open-source, local-first, cross-platform (macOS, Windows, Linux) contact manager and multi-provider sync hub—zero cloud relays, zero subscriptions, zero CRM bloat.
+- **Architecture:** Pure Rust core (`contactscraft-core`, `contactscraft-vcard`, `contactscraft-sync`, `contactscraft-engine`, `contactscraft-ui`), command-first mutations shared across GUI, CLI, and MCP, and strict sync safety (Dry-Run Preview, field-level Activity diffs, 90-day Trash, GFS `.vcf` snapshots, mass-deletion guards, 3-way baseline sync state, and **Download Only** first-sync defaults).
+- **Zero-Cost, Local-First Constraint:** No paid enrichment APIs, no bundled multi-gigabyte LLM weights, no OS-specific AI FFI bridges, and no unauthenticated search-engine scraping.
+- **Development Approach:**
+  1. **Parallelize external approvals** (Google OAuth & Microsoft MPN verification) from day one so multi-week review queues never block engineering.
+  2. **Ship daily-driver UX & schema foundations before protocol refactors**—adding extended vCard fields and golden-file tests *before* refactoring CardDAV avoids touching the vCard codec and `source_links` schema twice.
+  3. **Test-first protocol hardening**—every sync refactor is gated by synthetic golden-file fixtures and `cargo xtask ci`.
+  4. **Never mutate synced fields silently**—conflict resolution and enrichment suggestions always require explicit user approval.
 
-## Next Milestones
-1. **Distribution Trust & OAuth Verification:**
-   - Complete public Google OAuth app verification and Microsoft Entra publisher verification.
-   - Add Windows Authenticode code signing (e.g., Azure Trusted Signing or SignPath) so Windows `.exe` downloads launch without SmartScreen prompts.
-2. **Additional Sync Providers:**
-   - **Generic CardDAV & Yahoo Contacts:** Add a configurable CardDAV connector (supporting Yahoo Contacts via app-specific password, Fastmail, Nextcloud, Synology, and Radicale).
-   - **Proton Contacts:** `.vcf` import/export is supported today; live sync will be evaluated if Proton exposes CardDAV in Proton Mail Bridge or a public Contacts API.
-3. **Core Sync & Contact Management Enhancements:**
-   - **Extended vCard Fields & Local Scanning:** Add Website/Social URLs, Anniversaries/Custom dates, Related People, and local vCard QR / business-card OCR into **Smart Fill**.
-   - **Browser &amp; Email Client Extensions:** Optional lightweight browser/email add-ons to save or look up contacts directly from webmail or LinkedIn without leaving the page.
-4. **Optional AI & MCP Integration (Bring Your Own Assistant):**
-   - **Local MCP Server:** Expose a permission-scoped Model Context Protocol (MCP) server so users can connect their own assistant (Ollama, Gemini, Copilot, Claude, or any MCP client) to search, organize, and suggest merges safely.
-   - **BYO AI Connector:** Optional integration with local runtimes (Ollama / `llama.cpp`) or user-provided LLM endpoints for messy Smart Fill parsing, natural-language filtering, and ambiguous merge explanations—keeping the base installer lightweight.
-5. **Long-Term Craft Native Alignment:**
-   - Evaluate migrating core vCard/sync/CLI automation into Rust (`craft-libs` compatible) and an optional native `egui` interface.
+---
+
+## Completed Milestones
+
+### v0.1 — Local Hub, Multi-Account Sync & Desktop Releases (Python/React Foundation)
+- Local-first React + TypeScript SPA backed by a local FastAPI bridge (`v1.0-python-final`).
+- Initial connectors for Local macOS Contacts, Apple iCloud CardDAV, Google Contacts, and Microsoft 365, plus Union-Find deduplication, 90-day Trash, and `.vcf` snapshots.
+
+### v0.2 — Pure-Rust Native Desktop, Hardened Multi-Provider Sync, GFS Backups & MCP Automation (Current)
+- **Pure-Rust Workspace:** Native `egui` / `craft-ui` desktop app (`apps/contactscraft`), headless CLI & sandboxed `stdio` MCP server (`apps/contactscraft-cli`), SQLite WAL persistence, and OS keyring credential storage.
+- **Multi-Provider Two-Way Sync:** Google Contacts (People API with `batchUpdateContacts` / `people:batchGet` ETag resolution and rate-limit-aware photo uploads), Apple iCloud CardDAV, Microsoft 365 Graph API, and native Local macOS Contacts (`Contacts.framework` with mirrored cloud container skipping on pull, push, and delete).
+- **Backup & Audit Hub:** Per-source + Unified content-deduplicated `.vcf` snapshots with Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly), grouped collapsible Activity Log with per-account breakdowns and redacted field diffs, and Dry-Run Preview with mass-deletion guards (`> 25`).
+- **Desktop UX:** Re-orderable columns, inline cell editing across text fields, resizable contact inspector with sticky Save bar, Smart Fill signature parser (including menu bar Quick Add), and dedicated `Hygiene Fixes` navigation.
+
+---
+
+## Parallel Track (Start Immediately): Auth Verification & Launch Ops
+
+*Runs alongside Milestones 1–2 because external vendor review queues take 2–6 weeks.*
+
+1. **Google OAuth Sensitive-Scope Verification (`https://www.googleapis.com/auth/contacts`)**
+   - Publish a dedicated public homepage and privacy policy (independent domain, not a raw repo link) disclosing local-only data handling.
+   - Record and submit the required English YouTube verification video showing the OAuth consent screen (App Name, OAuth client ID in browser address bar, requested scopes) and end-to-end sync usage.
+   - Inject production desktop OAuth credentials at CI build time (PKCE + loopback `127.0.0.1`) while preserving the **Advanced: Custom OAuth App Config** fallback for self-builders.
+2. **Microsoft 365 (Entra ID) Publisher Verification**
+   - Complete Microsoft Partner Network (MPN) publisher verification on the Azure app registration so work/school accounts connect without an "Unverified Publisher" warning.
+
+---
+
+## Milestone 1: Trust, Security Hardening & First-Run Experience (`v0.3`)
+
+*Make ContactsCraft rock-solid, self-explanatory, and safe for first-time users before public launch.*
+
+1. **OS Keychain & Database Security Hardening**
+   - Audit credential storage across macOS Keychain, Windows Credential Manager, and Linux Secret Service (`keyring` crate) to ensure zero plaintext token fallbacks, with an encrypted fallback where OS keyrings are unavailable.
+   - Pin `rusqlite >= 0.41` (`libsqlite3-sys >= 0.39.1` / SQLite `>= 3.54.1`) and add optional database-at-rest encryption (SQLCipher).
+   - Expand [SECURITY.md](SECURITY.md) with a concise 1-page **Threat Model** covering token storage, local DB security, and exact outbound network endpoints.
+2. **Guided First-Run Safety Wizard**
+   - Replace passive README tips with a 3-step First-Run Wizard that defaults new accounts to **Download Only**, takes an initial `.vcf` snapshot, previews discovered contacts, and prompts explicitly before enabling **Two-Way Sync**.
+3. **Interactive Conflict Resolution & Per-Contact Sync Inspector**
+   - Add a side-by-side **Keep Local / Keep Remote / Pick Field-by-Field** modal when a contact changes on two providers between syncs.
+   - Show per-contact sync health in the inspector (linked providers, last synced ETag/timestamp, read-only flags, and a single-contact re-sync action).
+4. **Repository & Launch Assets**
+   - Update [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md), and [CONTRIBUTING.md](CONTRIBUTING.md) to reflect the pure-Rust workspace layout and retire outdated Python/TypeScript references.
+   - Populate README screenshot slots (light/dark high-DPI screenshots + a 15-second looping GIF of multi-account sync, Dry-Run Preview, and Duplicate Merge).
+   - Update LinkedIn CSV import modal and docs to clarify LinkedIn's current `Connections.csv` export limitations (name + profile URL matching).
+
+---
+
+## Milestone 2: Daily-Driver UX, Extended Schema & Popular Needs (`v0.4`)
+
+*High-ROI everyday features that make ContactsCraft a true daily replacement for stock address books, while establishing the extended vCard schema ahead of the CardDAV refactor.*
+
+1. **One-Click Daily-Driver Quick Actions**
+   - Add hover and inspector quick actions: `mailto:`, `tel:`, `sms:`, FaceTime, one-click copy email/phone, open address in Maps, and a zero-config **"Find on LinkedIn"** search deep link.
+2. **Bulk Edit, Multi-Select Actions & Local Undo/Redo**
+   - Multi-select toolbar to assign/remove groups, normalize phone country codes, set company, or move to Trash in one command.
+   - In-session Undo/Redo (`Cmd+Z` / `Ctrl+Z`) for local edits and merges, complementing 90-day Trash and `.vcf` snapshots.
+3. **Filtered Export, Print Polish & vCard QR Handoff**
+   - Export any filtered view or group to `.csv` or `.vcf`, plus printable contact lists and mailing label layouts.
+   - One-click **vCard QR Code** modal on any contact for instant desktop-to-phone sharing without a mobile app.
+4. **Extended Contact Schema & Smart Groups**
+   - Support custom key-value fields, relationships (spouse, assistant, manager), birthdays/anniversaries, nicknames, pronouns, phonetic names, and website/social URLs (preserving provider-unsupported fields locally and via lossless `X-*` round-tripping).
+   - Optional local `.ics` Birthday & Anniversary calendar export.
+   - User-defined **Smart Groups** (saved filter rules such as *"Company = Acme"*, *"Missing Email"*, *"In Google but not iCloud"*).
+
+---
+
+## Milestone 3: Generic CardDAV Engine, Golden-File Suite & Nextcloud (`v0.5`)
+
+*Unlock the broader privacy and self-hosted ecosystem with one reusable RFC 6352 engine backed by automated protocol fixtures (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design).*
+
+1. **vCard 3.0/4.0 & Provider Golden-File Test Suite (Build First)**
+   - Add automated integration fixtures covering CJK/RTL names, multi-line international addresses, E.164 phones, emojis in notes, Apple `X-ABLabel` groupings, unrecognized `X-*` preservation, and 224 KB iCloud photo limits.
+2. **Generic CardDAV Engine (RFC 6352) + Provider Presets**
+   - Refactor the Apple iCloud connector in `contactscraft-sync` into a shared RFC 6352 engine featuring:
+     - `CardDavPreset` registry and dual `GroupMode` support (`VCardGroup` for Apple, `Categories` for SabreDAV/Nextcloud/EU providers, `None` for Yahoo).
+     - Discovery cascade (`/.well-known/carddav` → `current-user-principal` → `addressbook-home-set`) and `current-user-privilege-set` automatic read-only (**Pull-Only**) collection detection.
+     - RFC 6578 `REPORT sync-collection` delta sync with automatic `PROPFIND` + ETag fallback on unsupported servers or expired tokens (`403`/`412`).
+     - Lossless `X-*` vCard round-tripping, original UID preservation on `source_links`, and `If-Match: "<etag>"` conflict safety.
+     - Yahoo-specific hardening (malformed `.well-known/carddav` redirect guard on `carddav.address.yahoo.com`, `GroupMode::None` default, exponential backoff on transient `5xx`).
+   - Ship the unified **Flow C — Preset-Driven CardDAV Modal** in `Sync Sources → + Add Source` for **Apple iCloud**, **Yahoo**, **Infomaniak (kSuite)**, **Fastmail**, **Mailbox.org**, **Posteo**, and **Custom CardDAV** (Radicale, Baïkal, SOGo, Synology, ownCloud).
+3. **Flow B — Nextcloud Login Flow v2 (Sovereign 1-Click Onboarding)**
+   - User enters only their Nextcloud base URL; backend calls `POST /index.php/login/v2`, opens the system browser, polls `/index.php/login/v2/poll` (up to 20 minutes), runs discovery, auto-flags non-writable collections (e.g., Nextcloud 27+ System Address Book) as **Pull-Only**, and revokes credentials via `DELETE /ocs/v2.php/core/apppassword` on disconnect.
+
+---
+
+## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion (`v0.6`)
+
+*Guardrail: Store all enriched values in a separate `enrichment_suggestions` SQLite table (`id`, `contact_id`, `field`, `suggested_value`, `source`, `confidence`, `fetched_at`, `status`) and render as inline ghost chips—never mutate synced fields without user approval.*
+
+1. **V1 — Deterministic Core & MCP Delegation**
+   - **Cross-Contact Domain Propagation & Hygiene (`contactscraft-core`):** Standardize E.164 phones (`phonenumber`), normalize casing/company suffixes, flag `> 0.90` fuzzy duplicates (`rapidfuzz`), and infer missing `Company` / `Work Address` from existing contacts sharing non-consumer email domains (excluding `gmail.com`, `icloud.com`, `outlook.com`, `yahoo.com`, etc.).
+   - **Work Domain Metadata & Icon Fetcher (`reqwest`, HTML metadata extraction):** Fetch corporate `<title>`, OpenGraph metadata, and favicons/logos on view with a short timeout and 30-day SQLite domain cache.
+   - **Gravatar Public JSON Lookup (`sha2`, `reqwest`):** Query `https://gravatar.com/<sha256_lowercase_email>.json` for avatars, display names, job titles, and social URLs with 30-day hit and `404` caching.
+   - **Local MCP Server Expansion (`contactscraft-cli` — `rmcp` v3.x + `schemars`):** Expand the sandboxed `stdio` MCP server and add an opt-in local Streamable HTTP (`/mcp`) endpoint exposing `search_contacts`, `get_contact`, `create_contact`, `update_contact`, `add_to_group`, `get_enrichment_context`, and destructive-annotated `delete_contact` so users can delegate signature parsing, meeting prep, and cleanup to Claude Desktop, VS Code, ChatGPT, or Copilot at $0 cost.
+2. **V2 — Opt-In Local Runtime & BYOK Search**
+   - **Local HTTP LLM Auto-Detection (`reqwest`):** Non-blocking startup probe for existing local OpenAI-compatible runtimes (**Ollama** `:11434`, **LM Studio** `:1234`, **Microsoft Foundry Local**) using strict JSON-schema structured output (`temperature: 0`) to parse pasted signatures/notes and adjudicate borderline duplicates (`0.65–0.85` score).
+   - **Opt-In BYOK Free Search API:** Optional Settings fields for user-supplied **TinySearch**, **Brave Search API**, or self-hosted **SearXNG** URLs to autosuggest `(Title, Company)` on manual trigger.
+
+---
+
+## Milestone 5: Cross-Platform Packaging, Auto-Updates & Distribution (`v0.7` / `v1.0`)
+
+1. **Trusted Cross-Platform Installers & Auto-Updater**
+   - Signed and notarized macOS `.dmg`, Windows Authenticode code signing (eliminating SmartScreen warnings), Linux **AppImage** and **Flatpak** builds, and an in-app auto-updater wired to GitHub Releases.
+2. **Package Managers & Launch Distribution**
+   - Publish to **Homebrew Cask** (`brew install --cask contactscraft`), **Winget**, and **Flathub**, positioning ContactsCraft clearly as the desktop command center that keeps iPhone and Android address books clean automatically via cloud sync.
+
+---
+
+## Milestone 6: Next-Gen Protocols & Research Tracks (Post-`v1.0`)
+
+1. **JMAP for Contacts (RFC 9610 / JSContact RFC 9553)**
+   - Native Rust JSON JMAP connector in `contactscraft-sync` for **Fastmail** (API Token / OAuth) and **Stalwart Mail Server** with native batching (`ContactCard/get`, `ContactCard/set`, `ContactCard/changes`) and state-token delta sync.
+2. **Proton Contacts (Separate Research Track)**
+   - Keep Proton Contacts strictly decoupled from standard CardDAV/JMAP due to its proprietary E2EE API and local OpenPGP decryption/signature requirements (`.vcf` import/export remains supported today); evaluate an isolated local sidecar/bridge versus a direct Rust OpenPGP adapter.
+3. **Optional Browser / Webmail Helper**
+   - Lightweight companion extension to save or look up contacts directly from webmail without leaving the page.
+
+---
+
+## Explicit Non-Goals (Out of Scope)
+
+- **CRM bloat:** Sales pipelines, email campaigns, task trackers, or document storage.
+- **Cloud infrastructure:** Cloud relay servers, ContactsCraft user accounts, or paid subscriptions.
+- **Closed / gated providers:** **Tuta (Tutanota)** (no CardDAV or third-party sync API without an official local bridge) and **Yahoo confidential OAuth app registration** (use guided Yahoo App Passwords over CardDAV instead).
+- **Unauthenticated web/SERP scraping:** DuckDuckGo HTML/Lite, Google, Bing, or LinkedIn DOM scraping due to bot/CAPTCHA fragility.
+- **Embedded in-app LLM engines:** Bundled GGUF weight downloads (`mistralrs`, `llama-cpp-2`) to avoid binary bloat, GPU build fragmentation, and high RAM overhead.
+- **Platform-fragmented OS AI bridges:** Apple `FoundationModels` Swift FFI, Windows `Phi Silica` WinRT, or native Siri/App Intents wrappers.
+- **Paid B2B data broker APIs:** Apollo, Clearbit, People Data Labs.

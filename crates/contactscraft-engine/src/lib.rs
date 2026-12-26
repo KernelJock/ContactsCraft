@@ -9,8 +9,9 @@ pub mod settings;
 pub mod store;
 
 pub use commands::{
-    ActivityEvent, Command, CommandOutput, EngineError, ExportFormat, ExportReport, HealthReport,
-    ImportReport, MAX_ACCOUNTS_PER_PROVIDER, MergeExactReport, SignatureReport,
+    ActivityAccountSummary, ActivityContactRef, ActivityEvent, Command, CommandOutput, EngineError,
+    ExportFormat, ExportReport, HealthReport, ImportReport, MAX_ACCOUNTS_PER_PROVIDER,
+    MergeExactReport, SignatureReport,
 };
 pub use contactscraft_sync::ProviderCredentials;
 pub use credentials::{CredentialStore, FileCredentialStore, InMemoryCredentialStore};

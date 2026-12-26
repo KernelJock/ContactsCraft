@@ -1207,6 +1207,27 @@ fn format_diagnostics_text(
                 e.action,
                 e.detail
             ));
+            for acc in &e.account_summaries {
+                if let Some(err) = &acc.error {
+                    lines.push(format!(
+                        "    account [{}] {}: ERROR — {err}",
+                        acc.provider, acc.account_name
+                    ));
+                } else {
+                    lines.push(format!(
+                        "    account [{}] {}: {} pulled, {} pushed, {} deleted, {} conflicts",
+                        acc.provider,
+                        acc.account_name,
+                        acc.pulled,
+                        acc.pushed,
+                        acc.deleted,
+                        acc.conflicts
+                    ));
+                }
+            }
+            for c in &e.affected_contacts {
+                lines.push(format!("    contact [{}]: {}", c.action, c.contact_name));
+            }
             for fc in &e.field_changes {
                 lines.push(format!(
                     "    diff: {} · {}: {} -> {}",
@@ -1266,7 +1287,15 @@ pub fn render_activity(
                 || evt.field_changes.iter().any(|fc| {
                     fc.contact_name.to_ascii_lowercase().contains(&query)
                         || fc.field.to_ascii_lowercase().contains(&query)
-                });
+                })
+                || evt
+                    .affected_contacts
+                    .iter()
+                    .any(|c| c.contact_name.to_ascii_lowercase().contains(&query))
+                || evt
+                    .account_summaries
+                    .iter()
+                    .any(|a| a.account_name.to_ascii_lowercase().contains(&query));
             cat_ok && q_ok
         })
         .cloned()
@@ -1386,9 +1415,10 @@ pub fn render_activity(
                     });
                     return;
                 }
+                let grouped = group_activity_events(&filtered);
                 let mut current_day = String::new();
-                for evt in &filtered {
-                    let day = date_group_label(evt.timestamp);
+                for item in &grouped {
+                    let day = date_group_label(item.event.timestamp);
                     if day != current_day {
                         if !current_day.is_empty() {
                             ui.add_space(6.0);
@@ -1401,97 +1431,285 @@ pub fn render_activity(
                         ui.add_space(4.0);
                         current_day = day;
                     }
-                    card_frame(palette).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(evt.timestamp.format("%H:%M:%S UTC").to_string())
-                                    .small()
-                                    .monospace()
-                                    .color(palette.text_muted),
-                            );
-                            pill_badge(
-                                ui,
-                                &evt.category,
-                                palette.accent_text,
-                                palette.accent_soft,
-                                palette.border,
-                            );
-                            if !evt.provider.is_empty() {
-                                let (p_lbl, p_fg, p_bg) =
-                                    crate::theme::provider_badge_style(&evt.provider, palette);
-                                pill_badge(ui, p_lbl, p_fg, p_bg, palette.border);
-                            }
-                            if !evt.action.is_empty() {
-                                pill_badge(
-                                    ui,
-                                    &evt.action,
-                                    palette.text_muted,
-                                    palette.control,
-                                    palette.border,
-                                );
-                            }
-                            ui.label(
-                                RichText::new(&evt.detail)
-                                    .font(semibold_font(12.5))
-                                    .color(palette.text),
-                            );
-                            for (k, v) in &evt.counts {
-                                if *v > 0 {
-                                    pill_badge(
-                                        ui,
-                                        &format!("{v} {k}"),
-                                        palette.accent_text,
-                                        palette.control,
-                                        palette.border,
-                                    );
-                                }
-                            }
-                        });
-                        if !evt.field_changes.is_empty() {
-                            ui.add_space(6.0);
-                            subtle_card_frame(palette).show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                for change in &evt.field_changes {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            RichText::new(&change.contact_name)
-                                                .small()
-                                                .font(semibold_font(11.5))
-                                                .color(palette.text),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!("· {}:", change.field))
-                                                .small()
-                                                .color(palette.text_muted),
-                                        );
-                                        ui.label(
-                                            RichText::new(format_opt_value(
-                                                change.old_value.as_deref(),
-                                            ))
-                                            .small()
-                                            .color(palette.bad),
-                                        );
-                                        ui.label(
-                                            RichText::new("→").small().color(palette.text_muted),
-                                        );
-                                        ui.label(
-                                            RichText::new(format_opt_value(
-                                                change.new_value.as_deref(),
-                                            ))
-                                            .small()
-                                            .color(palette.good),
-                                        );
-                                    });
-                                }
-                            });
-                        }
-                    });
+                    render_activity_card(ui, item, &mut state.activity_toggled_ids, palette);
                     ui.add_space(6.0);
                 }
             });
         });
     out
+}
+
+struct GroupedActivityItem<'a> {
+    event: &'a contactscraft_engine::ActivityEvent,
+    legacy_children: Vec<&'a contactscraft_engine::ActivityEvent>,
+}
+
+fn group_activity_events(
+    events: &[contactscraft_engine::ActivityEvent],
+) -> Vec<GroupedActivityItem<'_>> {
+    let mut out: Vec<GroupedActivityItem<'_>> = Vec::with_capacity(events.len());
+    let mut i = 0;
+    while i < events.len() {
+        let evt = &events[i];
+        if evt.action == "sync_completed" && evt.account_summaries.is_empty() {
+            let mut children = Vec::new();
+            let mut j = i + 1;
+            while j < events.len() {
+                let next = &events[j];
+                let is_child = matches!(next.action.as_str(), "account_synced" | "sync_error");
+                let delta_secs = (evt.timestamp - next.timestamp).num_seconds().abs();
+                if is_child && delta_secs <= 3 {
+                    children.push(next);
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(GroupedActivityItem {
+                event: evt,
+                legacy_children: children,
+            });
+            i = j;
+        } else {
+            out.push(GroupedActivityItem {
+                event: evt,
+                legacy_children: Vec::new(),
+            });
+            i += 1;
+        }
+    }
+    out
+}
+
+fn count_badge_colors(key: &str, palette: &ThemePalette) -> (egui::Color32, egui::Color32) {
+    match key {
+        "errors" | "conflicts" => (palette.bad, palette.bad_soft),
+        "deleted" => (palette.warn, palette.warn_soft),
+        "pushed" => (palette.good, palette.good_soft),
+        _ => (palette.accent_text, palette.control),
+    }
+}
+
+fn render_activity_card(
+    ui: &mut Ui,
+    item: &GroupedActivityItem<'_>,
+    toggled_ids: &mut std::collections::BTreeSet<String>,
+    palette: &ThemePalette,
+) {
+    let evt = item.event;
+    let has_details = !evt.account_summaries.is_empty()
+        || !item.legacy_children.is_empty()
+        || !evt.affected_contacts.is_empty()
+        || !evt.field_changes.is_empty();
+    let has_error = evt.action == "sync_error"
+        || evt.account_summaries.iter().any(|a| a.error.is_some())
+        || item
+            .legacy_children
+            .iter()
+            .any(|c| c.action == "sync_error");
+    let has_activity = !evt.field_changes.is_empty()
+        || !evt.affected_contacts.is_empty()
+        || evt.counts.values().any(|&v| v > 0);
+    let default_expanded = has_error || has_activity;
+    let expanded = has_details && (default_expanded ^ toggled_ids.contains(&evt.id));
+
+    card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            if has_details {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                let icon = if expanded {
+                    UiIcon::ChevronDown
+                } else {
+                    UiIcon::ChevronRight
+                };
+                crate::icons::paint_ui_icon_in_rect(
+                    ui,
+                    rect.shrink(3.0),
+                    icon,
+                    if resp.hovered() {
+                        palette.accent
+                    } else {
+                        palette.text_muted
+                    },
+                );
+                if resp
+                    .on_hover_text(if expanded {
+                        "Collapse details"
+                    } else {
+                        "Expand details"
+                    })
+                    .clicked()
+                    && !toggled_ids.remove(&evt.id)
+                {
+                    toggled_ids.insert(evt.id.clone());
+                }
+            }
+            ui.label(
+                RichText::new(evt.timestamp.format("%H:%M:%S UTC").to_string())
+                    .small()
+                    .monospace()
+                    .color(palette.text_muted),
+            );
+            pill_badge(
+                ui,
+                &evt.category,
+                palette.accent_text,
+                palette.accent_soft,
+                palette.border,
+            );
+            if !evt.provider.is_empty() && evt.provider != "all" {
+                let (p_lbl, p_fg, p_bg) =
+                    crate::theme::provider_badge_style(&evt.provider, palette);
+                pill_badge(ui, p_lbl, p_fg, p_bg, palette.border);
+            }
+            ui.label(
+                RichText::new(&evt.detail)
+                    .font(semibold_font(12.5))
+                    .color(if has_error { palette.bad } else { palette.text }),
+            );
+            for (k, v) in &evt.counts {
+                if *v > 0 {
+                    let (fg, bg) = count_badge_colors(k, palette);
+                    pill_badge(ui, &format!("{v} {k}"), fg, bg, palette.border);
+                }
+            }
+        });
+
+        if expanded {
+            ui.add_space(6.0);
+            render_activity_details(ui, item, palette);
+        }
+    });
+}
+
+fn render_activity_details(ui: &mut Ui, item: &GroupedActivityItem<'_>, palette: &ThemePalette) {
+    let evt = item.event;
+    subtle_card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        if !evt.account_summaries.is_empty() {
+            for acc in &evt.account_summaries {
+                ui.horizontal_wrapped(|ui| {
+                    let (p_lbl, p_fg, p_bg) =
+                        crate::theme::provider_badge_style(&acc.provider, palette);
+                    pill_badge(ui, p_lbl, p_fg, p_bg, palette.border);
+                    ui.label(
+                        RichText::new(&acc.account_name)
+                            .small()
+                            .font(semibold_font(11.5))
+                            .color(palette.text),
+                    );
+                    if let Some(err) = &acc.error {
+                        ui.label(RichText::new(format!("— {err}")).small().color(palette.bad));
+                    } else {
+                        let summary = format!(
+                            "{} pulled · {} pushed · {} deleted{}",
+                            acc.pulled,
+                            acc.pushed,
+                            acc.deleted,
+                            if acc.conflicts > 0 {
+                                format!(" · {} conflicts", acc.conflicts)
+                            } else {
+                                String::new()
+                            }
+                        );
+                        ui.label(RichText::new(summary).small().color(palette.text_muted));
+                    }
+                });
+            }
+        } else if !item.legacy_children.is_empty() {
+            for child in &item.legacy_children {
+                ui.horizontal_wrapped(|ui| {
+                    if !child.provider.is_empty() {
+                        let (p_lbl, p_fg, p_bg) =
+                            crate::theme::provider_badge_style(&child.provider, palette);
+                        pill_badge(ui, p_lbl, p_fg, p_bg, palette.border);
+                    }
+                    let color = if child.action == "sync_error" {
+                        palette.bad
+                    } else {
+                        palette.text_muted
+                    };
+                    ui.label(RichText::new(&child.detail).small().color(color));
+                });
+            }
+        }
+
+        if !evt.affected_contacts.is_empty() {
+            if !evt.account_summaries.is_empty() || !item.legacy_children.is_empty() {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+            }
+            for (action_key, heading, fg, bg) in [
+                ("deleted", "Deleted", palette.warn, palette.warn_soft),
+                ("created", "Created", palette.good, palette.good_soft),
+                (
+                    "updated",
+                    "Updated",
+                    palette.accent_text,
+                    palette.accent_soft,
+                ),
+            ] {
+                let names: Vec<&str> = evt
+                    .affected_contacts
+                    .iter()
+                    .filter(|c| c.action == action_key)
+                    .map(|c| c.contact_name.as_str())
+                    .collect();
+                if !names.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            &format!("{heading} ({})", names.len()),
+                            fg,
+                            bg,
+                            palette.border,
+                        );
+                        ui.label(RichText::new(names.join(", ")).small().color(palette.text));
+                    });
+                }
+            }
+        }
+
+        if !evt.field_changes.is_empty() {
+            if !evt.account_summaries.is_empty()
+                || !item.legacy_children.is_empty()
+                || !evt.affected_contacts.is_empty()
+            {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+            }
+            for change in &evt.field_changes {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(&change.contact_name)
+                            .small()
+                            .font(semibold_font(11.5))
+                            .color(palette.text),
+                    );
+                    ui.label(
+                        RichText::new(format!("· {}:", change.field))
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                    ui.label(
+                        RichText::new(format_opt_value(change.old_value.as_deref()))
+                            .small()
+                            .color(palette.bad),
+                    );
+                    ui.label(RichText::new("→").small().color(palette.text_muted));
+                    ui.label(
+                        RichText::new(format_opt_value(change.new_value.as_deref()))
+                            .small()
+                            .color(palette.good),
+                    );
+                });
+            }
+        }
+    });
 }
 
 fn backup_provider_slug(provider: BackupProvider) -> &'static str {

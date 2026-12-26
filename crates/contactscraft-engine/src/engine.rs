@@ -287,6 +287,14 @@ impl Engine {
         );
     }
 
+    fn record_activity_event(&mut self, evt: ActivityEvent) {
+        let _ = self.store.append_activity(&evt);
+        self.workspace.activity_log.insert(0, evt);
+        if self.workspace.activity_log.len() > 500 {
+            self.workspace.activity_log.truncate(500);
+        }
+    }
+
     fn record_activity_with_counts(
         &mut self,
         category: &str,
@@ -305,12 +313,10 @@ impl Engine {
             provider: provider.to_owned(),
             counts,
             field_changes,
+            account_summaries: Vec::new(),
+            affected_contacts: Vec::new(),
         };
-        let _ = self.store.append_activity(&evt);
-        self.workspace.activity_log.insert(0, evt);
-        if self.workspace.activity_log.len() > 500 {
-            self.workspace.activity_log.truncate(500);
-        }
+        self.record_activity_event(evt);
     }
 
     fn backup_provider_for_kind(kind: ProviderKind) -> Option<BackupProvider> {
@@ -420,6 +426,46 @@ impl Engine {
             }
         }
         changes
+    }
+
+    fn collect_sync_affected_contacts(
+        pre_tombstones: &[(String, String, usize)],
+        post_tombstones: &[contactscraft_core::DeletedContactTombstone],
+        field_changes: &[AuditFieldChange],
+    ) -> Vec<crate::commands::ActivityContactRef> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let post_counts: HashMap<&str, usize> = post_tombstones
+            .iter()
+            .map(|t| (t.contact_id.as_str(), t.deleted_provider_ids.len()))
+            .collect();
+        for (cid, name, before_deleted) in pre_tombstones {
+            let after_deleted = post_counts.get(cid.as_str()).copied().unwrap_or(usize::MAX);
+            if after_deleted > *before_deleted && seen.insert(("deleted".to_owned(), name.clone()))
+            {
+                out.push(crate::commands::ActivityContactRef {
+                    action: "deleted".to_owned(),
+                    contact_name: name.clone(),
+                });
+            }
+        }
+        for fc in field_changes {
+            let action = if fc.field == "contact" && fc.new_value.as_deref() == Some("created") {
+                "created"
+            } else if fc.field == "contact" && fc.new_value.as_deref() == Some("deleted") {
+                "deleted"
+            } else {
+                "updated"
+            };
+            if seen.insert((action.to_owned(), fc.contact_name.clone())) {
+                out.push(crate::commands::ActivityContactRef {
+                    action: action.to_owned(),
+                    contact_name: fc.contact_name.clone(),
+                });
+            }
+        }
+        out.truncate(100);
+        out
     }
 
     fn resolve_read_path(&self, path: &Path) -> Result<PathBuf, EngineError> {
@@ -833,6 +879,34 @@ impl Engine {
             .iter()
             .map(|c| (c.id, c.clone()))
             .collect();
+        let pre_tombstones: Vec<(String, String, usize)> = self
+            .workspace
+            .hub
+            .deleted_contacts
+            .iter()
+            .map(|t| {
+                let name = t
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        let joined = format!(
+                            "{} {}",
+                            t.first_name.as_deref().unwrap_or(""),
+                            t.last_name.as_deref().unwrap_or("")
+                        );
+                        let trimmed = joined.trim();
+                        if trimmed.is_empty() {
+                            "Unnamed contact".to_owned()
+                        } else {
+                            trimmed.to_owned()
+                        }
+                    });
+                (t.contact_id.clone(), name, t.deleted_provider_ids.len())
+            })
+            .collect();
 
         if !pre_sync_was_empty {
             self.create_dedup_sync_backups(provider_filter);
@@ -888,54 +962,37 @@ impl Engine {
         }
         let field_changes =
             Self::compute_sync_field_changes(&pre_contacts, &self.workspace.hub.contacts);
-        let per_account_logs: Vec<(String, &'static str, String, BTreeMap<String, usize>)> = self
+        let account_summaries: Vec<crate::commands::ActivityAccountSummary> = self
             .workspace
             .hub
             .accounts
             .iter()
             .filter_map(|acc| {
                 let acc_report = report.accounts.get(&acc.id)?;
-                let mut counts = BTreeMap::new();
-                if acc_report.pulled > 0 {
-                    counts.insert("pulled".to_owned(), acc_report.pulled);
-                }
-                if acc_report.pushed > 0 {
-                    counts.insert("pushed".to_owned(), acc_report.pushed);
-                }
-                if acc_report.deleted > 0 {
-                    counts.insert("deleted".to_owned(), acc_report.deleted);
-                }
-                if acc_report.conflicts > 0 {
-                    counts.insert("conflicts".to_owned(), acc_report.conflicts);
-                }
-                if acc_report.skipped > 0 {
-                    counts.insert("skipped".to_owned(), acc_report.skipped);
-                }
-                let (action, detail) = if let Some(err) = &acc_report.error {
-                    ("sync_error", format!("{}: sync failed — {err}", acc.name))
-                } else {
-                    (
-                        "account_synced",
-                        format!(
-                            "{}: {} pulled, {} pushed, {} conflicts",
-                            acc.name, acc_report.pulled, acc_report.pushed, acc_report.conflicts
-                        ),
-                    )
-                };
-                Some((acc.provider.as_key().to_owned(), action, detail, counts))
+                Some(crate::commands::ActivityAccountSummary {
+                    account_id: acc.id.clone(),
+                    account_name: acc.name.clone(),
+                    provider: acc.provider.as_key().to_owned(),
+                    pulled: acc_report.pulled,
+                    pushed: acc_report.pushed,
+                    deleted: acc_report.deleted,
+                    conflicts: acc_report.conflicts,
+                    skipped: acc_report.skipped,
+                    error: acc_report.error.as_deref().map(redact_secrets),
+                })
             })
             .collect();
+        let affected_contacts = Self::collect_sync_affected_contacts(
+            &pre_tombstones,
+            &self.workspace.hub.deleted_contacts,
+            &field_changes,
+        );
         self.persist()?;
-        for (provider_key, action, detail, counts) in per_account_logs {
-            self.record_activity_with_counts(
-                "sync",
-                action,
-                &detail,
-                &provider_key,
-                counts,
-                Vec::new(),
-            );
-        }
+
+        let error_count = account_summaries
+            .iter()
+            .filter(|a| a.error.is_some())
+            .count();
         let mut summary_counts = BTreeMap::new();
         if report.pulled > 0 {
             summary_counts.insert("pulled".to_owned(), report.pulled);
@@ -943,23 +1000,44 @@ impl Engine {
         if report.pushed > 0 {
             summary_counts.insert("pushed".to_owned(), report.pushed);
         }
-        if report.deleted > 0 {
+        let deleted_contacts_count = affected_contacts
+            .iter()
+            .filter(|c| c.action == "deleted")
+            .count();
+        if deleted_contacts_count > 0 {
+            summary_counts.insert("deleted".to_owned(), deleted_contacts_count);
+        } else if report.deleted > 0 {
             summary_counts.insert("deleted".to_owned(), report.deleted);
         }
         if report.conflicts > 0 {
             summary_counts.insert("conflicts".to_owned(), report.conflicts);
         }
-        self.record_activity_with_counts(
-            "sync",
-            "sync_completed",
-            &format!(
+        if error_count > 0 {
+            summary_counts.insert("errors".to_owned(), error_count);
+        }
+        let summary_detail = if error_count > 0 {
+            format!(
+                "Synced {} account(s) ({error_count} error): {} pulled, {} pushed, {} conflicts",
+                report.active_accounts, report.pulled, report.pushed, report.conflicts
+            )
+        } else {
+            format!(
                 "Synced {} account(s): {} pulled, {} pushed, {} conflicts",
                 report.active_accounts, report.pulled, report.pushed, report.conflicts
-            ),
-            provider_filter.unwrap_or("all"),
-            summary_counts,
+            )
+        };
+        self.record_activity_event(ActivityEvent {
+            id: Uuid::new_v4().to_string(),
+            timestamp: Utc::now(),
+            category: "sync".to_owned(),
+            action: "sync_completed".to_owned(),
+            detail: redact_secrets(&summary_detail),
+            provider: provider_filter.unwrap_or("all").to_owned(),
+            counts: summary_counts,
             field_changes,
-        );
+            account_summaries,
+            affected_contacts,
+        });
         Ok(CommandOutput::SyncResult(Box::new(report)))
     }
 
