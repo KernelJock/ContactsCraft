@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-cli"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-core"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "contactscraft-vcard",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-engine"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "contactscraft-core",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-macos"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-sync"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-ui"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "contactscraft-core",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "contactscraft-vcard"
-version = "2.0.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "craft-csv",
@@ -7200,7 +7200,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "2.0.0"
+version = "0.2.0"
 
 [[package]]
 name = "xxhash-rust"

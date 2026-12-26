@@ -452,7 +452,7 @@ impl Engine {
                 contact_count: self.workspace.hub.contacts.len(),
                 group_count: self.workspace.hub.groups.len(),
                 account_count: self.workspace.hub.accounts.len(),
-                stage: "v2-rust-pure".to_owned(),
+                stage: "rust-native".to_owned(),
             })),
             Command::ListContacts {
                 query,
