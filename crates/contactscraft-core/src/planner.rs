@@ -144,27 +144,30 @@ fn pending_reason_for_link(
                 .then_some(PendingChangeReason::NewLocalContact)
         }
         Some(link) => {
-            let link_pushed = link.last_pushed_at.or(contact.last_pushed_at);
-            let updated_after = match (contact.updated_at, link_pushed) {
-                (Some(upd), None) => {
-                    let _ = upd;
-                    true
-                }
-                (Some(upd), Some(pushed)) => upd > pushed,
-                (None, _) => false,
-            };
+            let explicit_dirty = is_unlinked_create_queued(contact, provider_key, &link_key);
             let hash_val = current_hash.get_or_insert_with(|| compute_contact_hash(contact));
             let hash_mismatch = link.last_synced_hash.as_deref() != Some(hash_val.as_str());
+            let fields_dirty = explicit_dirty
+                || if link.last_synced_hash.is_some() {
+                    hash_mismatch
+                } else {
+                    let link_pushed = link.last_pushed_at.or(contact.last_pushed_at);
+                    match (contact.updated_at, link_pushed) {
+                        (Some(_), None) => true,
+                        (Some(upd), Some(pushed)) => upd > pushed,
+                        (None, _) => false,
+                    }
+                };
             let avatar_dirty = contact.avatar_hash.as_deref().is_some_and(|av| {
                 link.last_synced_avatar_hash.as_deref() != Some(av)
                     && link.last_pushed_photo_hash.as_deref() != Some(av)
             });
 
-            if avatar_dirty && !hash_mismatch && !updated_after {
+            if avatar_dirty && !fields_dirty {
                 Some(PendingChangeReason::PhotoUpdated)
-            } else if avatar_dirty && (hash_mismatch || updated_after) {
+            } else if avatar_dirty && fields_dirty {
                 Some(PendingChangeReason::EditedLocallyAndPhotoUpdated)
-            } else if updated_after || hash_mismatch {
+            } else if fields_dirty {
                 Some(PendingChangeReason::EditedLocally)
             } else {
                 None

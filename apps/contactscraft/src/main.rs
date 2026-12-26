@@ -251,10 +251,14 @@ impl DesktopShell {
                 BackgroundSyncEvent::OpenUrl(url) => {
                     ctx.open_url(eframe::egui::OpenUrl::new_tab(url));
                 }
-                BackgroundSyncEvent::OAuthCompleted(message) => {
+                BackgroundSyncEvent::OAuthCompleted {
+                    account_id,
+                    message,
+                } => {
                     self.app.set_oauth_in_progress(None);
                     self.app.reload();
                     self.app.notify(message);
+                    self.bg_sync.trigger_sync(Some(account_id), false);
                 }
                 BackgroundSyncEvent::OAuthFailed(err) => {
                     self.app.set_oauth_in_progress(None);
@@ -273,6 +277,11 @@ impl DesktopShell {
                 TrayAction::ShowWindow => {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                TrayAction::QuickAddSmartFill => {
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    self.app.open_quick_add_smart_fill();
                 }
                 TrayAction::SyncNow => {
                     self.bg_sync.trigger_sync(None, false);
@@ -332,6 +341,11 @@ fn main() -> ExitCode {
     );
 
     let log_path = logging::init_logging(&base);
+    contactscraft_sync::set_sync_logger(|level, message| match level {
+        "ERROR" => logging::log_error(message),
+        "WARN" => logging::log_warn(message),
+        _ => logging::log_info(message),
+    });
     let data_dir = db_path
         .parent()
         .map_or_else(|| base.clone(), std::path::Path::to_path_buf);
@@ -368,7 +382,7 @@ fn main() -> ExitCode {
         m365_oauth_configured
     ));
 
-    let engine = match Engine::open(
+    let mut engine = match Engine::open(
         &db_path,
         backup_dir.clone(),
         None,
@@ -381,6 +395,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _ = engine.clear_stale_sync_lease();
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("ContactsCraft")

@@ -7,6 +7,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ShowWindow,
+    QuickAddSmartFill,
     SyncNow,
     Quit,
 }
@@ -15,6 +16,7 @@ pub enum TrayAction {
 pub struct DesktopTray {
     _tray: TrayIcon,
     open_id: MenuId,
+    quick_add_id: MenuId,
     sync_id: MenuId,
     quit_id: MenuId,
 }
@@ -25,14 +27,17 @@ impl DesktopTray {
     pub fn try_new() -> Option<Self> {
         let menu = Menu::new();
         let open_item = MenuItem::new("Open ContactsCraft", true, None);
+        let quick_add_item = MenuItem::new("Quick Add Contact (Smart Fill)…", true, None);
         let sync_item = MenuItem::new("Sync Now", true, None);
         let quit_item = MenuItem::new("Quit", true, None);
 
         let open_id = open_item.id().clone();
+        let quick_add_id = quick_add_item.id().clone();
         let sync_id = sync_item.id().clone();
         let quit_id = quit_item.id().clone();
 
         menu.append(&open_item).ok()?;
+        menu.append(&quick_add_item).ok()?;
         menu.append(&sync_item).ok()?;
         menu.append(&quit_item).ok()?;
 
@@ -47,6 +52,7 @@ impl DesktopTray {
         Some(Self {
             _tray: tray,
             open_id,
+            quick_add_id,
             sync_id,
             quit_id,
         })
@@ -59,6 +65,8 @@ impl DesktopTray {
         while let Ok(evt) = MenuEvent::receiver().try_recv() {
             if evt.id == self.open_id {
                 actions.push(TrayAction::ShowWindow);
+            } else if evt.id == self.quick_add_id {
+                actions.push(TrayAction::QuickAddSmartFill);
             } else if evt.id == self.sync_id {
                 actions.push(TrayAction::SyncNow);
             } else if evt.id == self.quit_id {

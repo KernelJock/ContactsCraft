@@ -1147,3 +1147,53 @@ async fn initial_sync_from_empty_hub_creates_automatic_backup_and_friendly_cred_
     fs::remove_dir_all(&base)?;
     Ok(())
 }
+
+#[test]
+fn clear_stale_sync_lease_and_activity_refreshes_across_engines()
+-> Result<(), Box<dyn std::error::Error>> {
+    let base = make_temp_dir("lease_and_activity")?;
+    let db = base.join("hub.db");
+    let backups = base.join("backups");
+
+    let mut store = contactscraft_engine::HubStore::open(&db)?;
+    assert!(store.try_acquire_sync_lease("dead-pid", chrono::Utc::now(), 300)?);
+    assert!(!store.try_acquire_sync_lease("other-pid", chrono::Utc::now(), 300)?);
+
+    let mut engine_a = Engine::open(
+        &db,
+        backups.clone(),
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    engine_a.clear_stale_sync_lease()?;
+    assert!(store.try_acquire_sync_lease("fresh-pid", chrono::Utc::now(), 300)?);
+    store.release_sync_lease("fresh-pid")?;
+
+    let mut engine_b = Engine::open(
+        &db,
+        backups,
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    engine_b.dispatch(Command::CreateContact {
+        contact: Box::new(CanonicalContact {
+            id: Uuid::new_v4(),
+            first_name: "CrossEngine".to_owned(),
+            last_name: "Activity".to_owned(),
+            ..CanonicalContact::default()
+        }),
+    })?;
+
+    let CommandOutput::Activity { events } =
+        engine_a.dispatch(Command::ListActivity { limit: Some(50) })?
+    else {
+        return Err("expected activity output".into());
+    };
+    assert!(
+        !events.is_empty(),
+        "expected ListActivity on engine_a to see activity written by engine_b"
+    );
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}

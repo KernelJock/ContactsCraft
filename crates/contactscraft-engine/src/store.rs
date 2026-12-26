@@ -174,6 +174,14 @@ impl HubStore {
         Ok(())
     }
 
+    /// Clear any leftover sync lease (used on desktop app startup after an unclean exit).
+    pub fn clear_sync_lease(&mut self) -> Result<(), EngineError> {
+        self.conn
+            .execute("DELETE FROM sync_lease WHERE id = 1", [])
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
     /// Open an isolated in-memory SQLite database (used by tests and default GUI shell).
     pub fn open_in_memory() -> Result<Self, EngineError> {
         let conn = Connection::open_in_memory()

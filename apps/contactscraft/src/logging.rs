@@ -85,6 +85,15 @@ pub fn log_info(message: &str) {
     }
 }
 
+/// Append a warning log line.
+pub fn log_warn(message: &str) {
+    if let Some(mutex) = LOGGER.get()
+        && let Ok(mut writer) = mutex.lock()
+    {
+        writer.write_entry("WARN", message);
+    }
+}
+
 /// Append an error log line.
 pub fn log_error(message: &str) {
     if let Some(mutex) = LOGGER.get()

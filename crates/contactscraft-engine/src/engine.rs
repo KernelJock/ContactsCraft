@@ -11,10 +11,11 @@ use contactscraft_core::{
     AuditFieldChange, BackupProvider, BackupReason, BackupSettings, CanonicalContact, ContactGroup,
     ContactProfile, DeletedGroupTombstone, GroupOrigin, HygieneFixOutcome, MASS_DELETE_THRESHOLD,
     ProviderKind, TRASH_RETENTION_DAYS, apply_hygiene_fix, compute_contact_field_changes,
-    contact_display_name, create_snapshot, create_tombstone, evaluate_smart_filter,
-    find_duplicates, find_hygiene_issues, jaro_winkler_similarity, list_snapshots, list_trash,
-    load_snapshot_contacts, merge_all_exact, merge_contacts, normalize_email, phone_match_keys,
-    prune_expired_trash, purge_trash, redact_secrets, restore_from_trash,
+    contact_display_name, create_snapshot, create_snapshot_dedup, create_tombstone,
+    evaluate_smart_filter, find_duplicates, find_hygiene_issues, jaro_winkler_similarity,
+    list_snapshots, list_trash, load_snapshot_contacts, merge_all_exact, merge_contacts,
+    normalize_email, phone_match_keys, prune_expired_trash, purge_trash, redact_secrets,
+    restore_from_trash,
 };
 use contactscraft_sync::{
     GoogleConnector, HubSyncEngine, ICloudConnector, M365Connector, ProviderClient,
@@ -195,6 +196,11 @@ impl Engine {
     }
 
     /// Reload workspace state from SQLite and update the tracked `PRAGMA data_version`.
+    /// Clear any leftover cross-process sync lease (safe on desktop app startup).
+    pub fn clear_stale_sync_lease(&mut self) -> Result<(), EngineError> {
+        self.store.clear_sync_lease()
+    }
+
     pub fn reload(&mut self) -> Result<(), EngineError> {
         self.workspace = self.store.load_workspace()?;
         self.last_data_version = self.store.data_version().unwrap_or(self.last_data_version);
@@ -271,6 +277,25 @@ impl Engine {
         provider: &str,
         field_changes: Vec<AuditFieldChange>,
     ) {
+        self.record_activity_with_counts(
+            category,
+            action,
+            detail,
+            provider,
+            BTreeMap::new(),
+            field_changes,
+        );
+    }
+
+    fn record_activity_with_counts(
+        &mut self,
+        category: &str,
+        action: &str,
+        detail: &str,
+        provider: &str,
+        counts: BTreeMap<String, usize>,
+        field_changes: Vec<AuditFieldChange>,
+    ) {
         let evt = ActivityEvent {
             id: Uuid::new_v4().to_string(),
             timestamp: Utc::now(),
@@ -278,7 +303,7 @@ impl Engine {
             action: action.to_owned(),
             detail: redact_secrets(detail),
             provider: provider.to_owned(),
-            counts: BTreeMap::new(),
+            counts,
             field_changes,
         };
         let _ = self.store.append_activity(&evt);
@@ -286,6 +311,115 @@ impl Engine {
         if self.workspace.activity_log.len() > 500 {
             self.workspace.activity_log.truncate(500);
         }
+    }
+
+    fn backup_provider_for_kind(kind: ProviderKind) -> Option<BackupProvider> {
+        match kind {
+            ProviderKind::MacOs => Some(BackupProvider::MacOs),
+            ProviderKind::Google => Some(BackupProvider::Google),
+            ProviderKind::ICloud => Some(BackupProvider::ICloud),
+            ProviderKind::M365 => Some(BackupProvider::M365),
+            ProviderKind::Local => None,
+        }
+    }
+
+    fn create_dedup_sync_backups(&mut self, provider_filter: Option<&str>) {
+        if !self.backup_settings.auto_backup_before_sync || self.workspace.hub.contacts.is_empty() {
+            return;
+        }
+        let now = Utc::now();
+        let mut targets = vec![BackupProvider::Unified];
+        for acc in &self.workspace.hub.accounts {
+            if !acc.enabled {
+                continue;
+            }
+            if provider_filter.is_some_and(|f| acc.id != f && acc.provider.as_key() != f) {
+                continue;
+            }
+            if let Some(bp) = Self::backup_provider_for_kind(acc.provider)
+                && !targets.contains(&bp)
+            {
+                targets.push(bp);
+            }
+        }
+        let mut created = Vec::new();
+        for bp in targets {
+            match create_snapshot_dedup(
+                bp,
+                BackupReason::PreSync,
+                &self.workspace.hub.contacts,
+                &self.backup_settings,
+                now,
+            ) {
+                Ok(Some(entry)) => {
+                    created.push(format!("{} ({})", bp.as_dir_name(), entry.contact_count));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.record_activity(
+                        "backup",
+                        "backup_failed",
+                        &format!("Backup failed ({}): {err}", bp.as_dir_name()),
+                        bp.as_dir_name(),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+        if !created.is_empty() {
+            let mut counts = BTreeMap::new();
+            counts.insert("snapshots".to_owned(), created.len());
+            self.record_activity_with_counts(
+                "backup",
+                "backup_created",
+                &format!("Saved snapshots: {}", created.join(", ")),
+                provider_filter.unwrap_or("unified"),
+                counts,
+                Vec::new(),
+            );
+        }
+    }
+
+    fn compute_sync_field_changes(
+        before: &HashMap<Uuid, CanonicalContact>,
+        after: &[CanonicalContact],
+    ) -> Vec<AuditFieldChange> {
+        const MAX_CHANGES: usize = 150;
+        let mut changes = Vec::new();
+        let mut after_ids = HashSet::with_capacity(after.len());
+        for c in after {
+            after_ids.insert(c.id);
+            if changes.len() >= MAX_CHANGES {
+                break;
+            }
+            if let Some(prev) = before.get(&c.id) {
+                let mut diff = compute_contact_field_changes(prev, c);
+                let remaining = MAX_CHANGES.saturating_sub(changes.len());
+                diff.truncate(remaining);
+                changes.extend(diff);
+            } else {
+                changes.push(AuditFieldChange {
+                    contact_name: contact_display_name(c),
+                    field: "contact".to_owned(),
+                    old_value: None,
+                    new_value: Some("created".to_owned()),
+                });
+            }
+        }
+        for (id, prev) in before {
+            if changes.len() >= MAX_CHANGES {
+                break;
+            }
+            if !after_ids.contains(id) {
+                changes.push(AuditFieldChange {
+                    contact_name: contact_display_name(prev),
+                    field: "contact".to_owned(),
+                    old_value: Some("present".to_owned()),
+                    new_value: Some("deleted".to_owned()),
+                });
+            }
+        }
+        changes
     }
 
     fn resolve_read_path(&self, path: &Path) -> Result<PathBuf, EngineError> {
@@ -498,6 +632,7 @@ impl Engine {
             Command::ImportFile { path } => self.import_file(&path),
             Command::ExportFile { path, format } => self.export_file(&path, format),
             Command::ListActivity { limit } => {
+                let _ = self.sync_if_db_changed();
                 let max = limit.unwrap_or(100);
                 let events = self
                     .workspace
@@ -533,7 +668,7 @@ impl Engine {
         let lease_owner = Uuid::new_v4().to_string();
         if !self
             .store
-            .try_acquire_sync_lease(&lease_owner, Utc::now(), 900)?
+            .try_acquire_sync_lease(&lease_owner, Utc::now(), 300)?
         {
             return Err(EngineError::Sync(SyncError::Busy));
         }
@@ -691,24 +826,16 @@ impl Engine {
         self.reload()?;
         let pre_sync_version = self.store.data_version()?;
         let pre_sync_was_empty = self.workspace.hub.contacts.is_empty();
+        let pre_contacts: HashMap<Uuid, CanonicalContact> = self
+            .workspace
+            .hub
+            .contacts
+            .iter()
+            .map(|c| (c.id, c.clone()))
+            .collect();
 
-        if self.backup_settings.auto_backup_before_sync
-            && !pre_sync_was_empty
-            && let Err(err) = create_snapshot(
-                BackupProvider::Unified,
-                BackupReason::PreSync,
-                &self.workspace.hub.contacts,
-                &self.backup_settings,
-                Utc::now(),
-            )
-        {
-            self.record_activity(
-                "backup",
-                "backup_failed",
-                &format!("Pre-sync backup failed: {err}"),
-                "hub",
-                Vec::new(),
-            );
+        if !pre_sync_was_empty {
+            self.create_dedup_sync_backups(provider_filter);
         }
 
         let mut creds = self.credentials.load_all()?;
@@ -756,32 +883,34 @@ impl Engine {
                 });
             }
         }
-        if self.backup_settings.auto_backup_before_sync
-            && pre_sync_was_empty
-            && !self.workspace.hub.contacts.is_empty()
-            && let Err(err) = create_snapshot(
-                BackupProvider::Unified,
-                BackupReason::PreSync,
-                &self.workspace.hub.contacts,
-                &self.backup_settings,
-                Utc::now(),
-            )
-        {
-            self.record_activity(
-                "backup",
-                "backup_failed",
-                &format!("Initial backup failed: {err}"),
-                "hub",
-                Vec::new(),
-            );
+        if pre_sync_was_empty && !self.workspace.hub.contacts.is_empty() {
+            self.create_dedup_sync_backups(provider_filter);
         }
-        let per_account_logs: Vec<(String, &'static str, String)> = self
+        let field_changes =
+            Self::compute_sync_field_changes(&pre_contacts, &self.workspace.hub.contacts);
+        let per_account_logs: Vec<(String, &'static str, String, BTreeMap<String, usize>)> = self
             .workspace
             .hub
             .accounts
             .iter()
             .filter_map(|acc| {
                 let acc_report = report.accounts.get(&acc.id)?;
+                let mut counts = BTreeMap::new();
+                if acc_report.pulled > 0 {
+                    counts.insert("pulled".to_owned(), acc_report.pulled);
+                }
+                if acc_report.pushed > 0 {
+                    counts.insert("pushed".to_owned(), acc_report.pushed);
+                }
+                if acc_report.deleted > 0 {
+                    counts.insert("deleted".to_owned(), acc_report.deleted);
+                }
+                if acc_report.conflicts > 0 {
+                    counts.insert("conflicts".to_owned(), acc_report.conflicts);
+                }
+                if acc_report.skipped > 0 {
+                    counts.insert("skipped".to_owned(), acc_report.skipped);
+                }
                 let (action, detail) = if let Some(err) = &acc_report.error {
                     ("sync_error", format!("{}: sync failed — {err}", acc.name))
                 } else {
@@ -793,14 +922,34 @@ impl Engine {
                         ),
                     )
                 };
-                Some((acc.provider.as_key().to_owned(), action, detail))
+                Some((acc.provider.as_key().to_owned(), action, detail, counts))
             })
             .collect();
         self.persist()?;
-        for (provider_key, action, detail) in per_account_logs {
-            self.record_activity("sync", action, &detail, &provider_key, Vec::new());
+        for (provider_key, action, detail, counts) in per_account_logs {
+            self.record_activity_with_counts(
+                "sync",
+                action,
+                &detail,
+                &provider_key,
+                counts,
+                Vec::new(),
+            );
         }
-        self.record_activity(
+        let mut summary_counts = BTreeMap::new();
+        if report.pulled > 0 {
+            summary_counts.insert("pulled".to_owned(), report.pulled);
+        }
+        if report.pushed > 0 {
+            summary_counts.insert("pushed".to_owned(), report.pushed);
+        }
+        if report.deleted > 0 {
+            summary_counts.insert("deleted".to_owned(), report.deleted);
+        }
+        if report.conflicts > 0 {
+            summary_counts.insert("conflicts".to_owned(), report.conflicts);
+        }
+        self.record_activity_with_counts(
             "sync",
             "sync_completed",
             &format!(
@@ -808,7 +957,8 @@ impl Engine {
                 report.active_accounts, report.pulled, report.pushed, report.conflicts
             ),
             provider_filter.unwrap_or("all"),
-            Vec::new(),
+            summary_counts,
+            field_changes,
         );
         Ok(CommandOutput::SyncResult(Box::new(report)))
     }
@@ -912,6 +1062,17 @@ impl Engine {
         let before = self.workspace.hub.contacts[idx].clone();
         updated.updated_at = Some(Utc::now());
         updated.raw_vcard = None;
+        let mut before_groups = before.groups.clone();
+        before_groups.sort();
+        let mut after_groups = updated.groups.clone();
+        after_groups.sort();
+        if before_groups != after_groups {
+            for link_key in updated.links.keys() {
+                if !updated.dirty_providers.iter().any(|k| k == link_key) {
+                    updated.dirty_providers.push(link_key.clone());
+                }
+            }
+        }
         let diffs = compute_contact_field_changes(&before, &updated);
         let display = contact_display_name(&updated);
         self.workspace.hub.contacts[idx] = updated.clone();
@@ -1108,10 +1269,12 @@ impl Engine {
                 contact.notes = None;
                 changed = true;
             }
+            let mut groups_changed = false;
             for &gid in &args.add_group_ids {
                 if !contact.groups.contains(&gid) {
                     contact.groups.push(gid);
                     changed = true;
+                    groups_changed = true;
                 }
             }
             if !args.remove_group_ids.is_empty() {
@@ -1121,6 +1284,15 @@ impl Engine {
                     .retain(|gid| !args.remove_group_ids.contains(gid));
                 if contact.groups.len() != before_len {
                     changed = true;
+                    groups_changed = true;
+                }
+            }
+            if groups_changed {
+                let link_keys: Vec<String> = contact.links.keys().cloned().collect();
+                for link_key in link_keys {
+                    if !contact.dirty_providers.iter().any(|k| k == &link_key) {
+                        contact.dirty_providers.push(link_key);
+                    }
                 }
             }
             if changed {
@@ -1164,6 +1336,12 @@ impl Engine {
         for c in &mut self.workspace.hub.contacts {
             if member_ids.contains(&c.id) && !c.groups.contains(&group.id) {
                 c.groups.push(group.id);
+                let link_keys: Vec<String> = c.links.keys().cloned().collect();
+                for link_key in link_keys {
+                    if !c.dirty_providers.iter().any(|k| k == &link_key) {
+                        c.dirty_providers.push(link_key);
+                    }
+                }
             }
         }
         self.workspace.hub.groups.push(group.clone());
@@ -1190,10 +1368,24 @@ impl Engine {
         if let Some(members) = member_ids {
             for c in &mut self.workspace.hub.contacts {
                 let in_group = members.contains(&c.id);
+                let mut changed = false;
                 if in_group && !c.groups.contains(&id) {
                     c.groups.push(id);
+                    changed = true;
                 } else if !in_group {
+                    let before_len = c.groups.len();
                     c.groups.retain(|gid| *gid != id);
+                    if c.groups.len() != before_len {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let link_keys: Vec<String> = c.links.keys().cloned().collect();
+                    for link_key in link_keys {
+                        if !c.dirty_providers.iter().any(|k| k == &link_key) {
+                            c.dirty_providers.push(link_key);
+                        }
+                    }
                 }
             }
             self.workspace.hub.groups[idx].members = members;

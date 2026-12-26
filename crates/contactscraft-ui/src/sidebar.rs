@@ -433,6 +433,19 @@ pub fn render_sidebar(
                         ui,
                         NavRowSpec {
                             active: &state.nav,
+                            target: NavSection::Hygiene,
+                            icon: UiIcon::Sparkles,
+                            label: catalog.tr("Hygiene Fixes"),
+                            count: Some(state.hygiene.len()),
+                            alert: !state.hygiene.is_empty(),
+                        },
+                        palette,
+                        &mut action,
+                    );
+                    nav_row(
+                        ui,
+                        NavRowSpec {
+                            active: &state.nav,
                             target: NavSection::MissingPhone,
                             icon: UiIcon::PhoneOff,
                             label: catalog.tr("Missing Phone"),

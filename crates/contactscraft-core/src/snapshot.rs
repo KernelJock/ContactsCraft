@@ -1,9 +1,10 @@
 //! Partitioned `.vcf` snapshot archives with atomic writes and retention pruning.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDateTime, Utc};
 use contactscraft_vcard::{VcardVersion, parse_vcards, serialize_contact_vcard};
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +116,150 @@ fn prune_partition(dir: &Path, retention_count: usize) -> Result<(), CoreError> 
         let _ = fs::remove_file(path);
     }
     Ok(())
+}
+
+fn parse_snapshot_datetime(ts: &str) -> Option<DateTime<Utc>> {
+    NaiveDateTime::parse_from_str(ts, "%Y%m%d_%H%M%S_%3f")
+        .or_else(|_| NaiveDateTime::parse_from_str(ts, "%Y%m%d_%H%M%S"))
+        .ok()
+        .map(|ndt| ndt.and_utc())
+}
+
+fn should_keep_gfs_snapshot(
+    ts: DateTime<Utc>,
+    now: DateTime<Utc>,
+    daily_window_days: i64,
+    kept_days: &mut HashSet<chrono::NaiveDate>,
+    kept_months: &mut HashSet<(i32, u32)>,
+) -> bool {
+    let age = now.signed_duration_since(ts);
+    if age <= Duration::days(3) {
+        return true;
+    }
+    if age <= Duration::days(daily_window_days) {
+        return kept_days.insert(ts.date_naive());
+    }
+    if age <= Duration::days(365) {
+        return kept_months.insert((ts.year(), ts.month()));
+    }
+    false
+}
+
+/// Apply Grandfather-Father-Son (GFS) retention to a provider backup directory:
+/// - Always keep the newest snapshot.
+/// - Keep every snapshot from the last 3 days (72h).
+/// - Keep 1 newest snapshot per calendar day for days 4..=max(retention_count, 3) (default 30d).
+/// - Keep 1 newest snapshot per calendar month for up to 12 months (365 days).
+fn prune_partition_gfs(
+    dir: &Path,
+    retention_count: usize,
+    now: DateTime<Utc>,
+) -> Result<(), CoreError> {
+    if retention_count == 0 || !dir.is_dir() {
+        return Ok(());
+    }
+    let mut files: Vec<(String, PathBuf, Option<DateTime<Utc>>)> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| CoreError::Io(e.to_string()))? {
+        let entry = entry.map_err(|e| CoreError::Io(e.to_string()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some((ts_str, _, _, _)) = parse_snapshot_filename(&name) {
+            files.push((name, entry.path(), parse_snapshot_datetime(&ts_str)));
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let daily_window_days = retention_count.max(3) as i64;
+    let mut kept_days: HashSet<chrono::NaiveDate> = HashSet::new();
+    let mut kept_months: HashSet<(i32, u32)> = HashSet::new();
+    for (idx, (_name, path, parsed_ts)) in files.into_iter().enumerate() {
+        if idx == 0 {
+            if let Some(ts) = parsed_ts {
+                kept_days.insert(ts.date_naive());
+                kept_months.insert((ts.year(), ts.month()));
+            }
+            continue;
+        }
+        let keep = parsed_ts.is_some_and(|ts| {
+            should_keep_gfs_snapshot(ts, now, daily_window_days, &mut kept_days, &mut kept_months)
+        });
+        if !keep {
+            let _ = fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+fn newest_snapshot_bytes(dir: &Path) -> Option<Vec<u8>> {
+    let mut newest: Option<(String, PathBuf)> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if parse_snapshot_filename(&name).is_none() {
+            continue;
+        }
+        if newest.as_ref().is_none_or(|(prev, _)| name > *prev) {
+            newest = Some((name, entry.path()));
+        }
+    }
+    let (_, path) = newest?;
+    fs::read(path).ok()
+}
+
+/// Atomically create a `.vcf` snapshot in `<backup_dir>/<provider>/`, skipping empty
+/// non-`Unified` partitions and unchanged `PreSync` payloads, and pruning with GFS retention.
+pub fn create_snapshot_dedup(
+    provider: BackupProvider,
+    reason: BackupReason,
+    contacts: &[CanonicalContact],
+    settings: &BackupSettings,
+    now: DateTime<Utc>,
+) -> Result<Option<BackupEntry>, CoreError> {
+    if settings.retention_count == 0 {
+        return Err(CoreError::Validation(
+            "retention_count must be at least 1".to_owned(),
+        ));
+    }
+
+    let scoped = filter_contacts_for_provider(contacts, provider);
+    if scoped.is_empty() && provider != BackupProvider::Unified {
+        return Ok(None);
+    }
+
+    let mut payload = String::new();
+    for contact in &scoped {
+        let parsed = contact.to_parsed();
+        payload.push_str(&serialize_contact_vcard(&parsed, VcardVersion::V3_0));
+    }
+    let bytes = payload.as_bytes();
+
+    let dir = settings.backup_dir.join(provider.as_dir_name());
+    fs::create_dir_all(&dir).map_err(|e| CoreError::Io(e.to_string()))?;
+
+    if reason == BackupReason::PreSync && newest_snapshot_bytes(&dir).as_deref() == Some(bytes) {
+        return Ok(None);
+    }
+
+    let ts = now.format("%Y%m%d_%H%M%S_%3f");
+    let filename = format!(
+        "{ts}_{}_{}_{}.vcf",
+        reason.as_slug(),
+        provider.as_dir_name(),
+        scoped.len()
+    );
+    let path = dir.join(&filename);
+    craft_atomic::atomic_write(&path, bytes).map_err(|e| CoreError::Io(e.to_string()))?;
+
+    prune_partition_gfs(&dir, settings.retention_count, now)?;
+
+    Ok(Some(BackupEntry {
+        id: format!("{}/{filename}", provider.as_dir_name()),
+        provider,
+        reason,
+        filename,
+        path,
+        created_at: now.to_rfc3339(),
+        contact_count: scoped.len(),
+        size_bytes: bytes.len() as u64,
+    }))
 }
 
 /// Atomically create a `.vcf` snapshot in `<backup_dir>/<provider>/` and apply retention pruning.

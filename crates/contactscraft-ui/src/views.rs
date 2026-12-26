@@ -872,7 +872,7 @@ pub fn render_backups(
                                 format!("Backup retention updated to {parsed} days / snapshots");
                         }
                         ui.label(
-                            RichText::new("days / snapshots per provider")
+                            RichText::new("days daily · 3d all · 12m monthly")
                                 .small()
                                 .color(palette.text_muted),
                         );
@@ -1436,6 +1436,17 @@ pub fn render_activity(
                                     .font(semibold_font(12.5))
                                     .color(palette.text),
                             );
+                            for (k, v) in &evt.counts {
+                                if *v > 0 {
+                                    pill_badge(
+                                        ui,
+                                        &format!("{v} {k}"),
+                                        palette.accent_text,
+                                        palette.control,
+                                        palette.border,
+                                    );
+                                }
+                            }
                         });
                         if !evt.field_changes.is_empty() {
                             ui.add_space(6.0);

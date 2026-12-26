@@ -17,6 +17,7 @@ cp "${BIN_SRC}" "${APP_BUNDLE}/Contents/MacOS/contactscraft"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/contactscraft"
 cp "${ICON_SRC}" "${APP_BUNDLE}/Contents/Resources/contactscraft.icns"
 cp "${PLIST_SRC}" "${APP_BUNDLE}/Contents/Info.plist"
+xattr -cr "${APP_BUNDLE}"
 
 SIGN_ID="${CODESIGN_IDENTITY:-}"
 if [[ -z "${SIGN_ID}" ]]; then

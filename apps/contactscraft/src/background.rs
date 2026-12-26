@@ -42,7 +42,7 @@ pub enum BackgroundSyncEvent {
     Completed(String),
     Error(String),
     OpenUrl(String),
-    OAuthCompleted(String),
+    OAuthCompleted { account_id: String, message: String },
     OAuthFailed(String),
 }
 
@@ -246,7 +246,14 @@ fn run_oauth_once(
     match result {
         Ok(msg) => {
             crate::logging::log_info(&format!("OAuth completed: {msg}"));
-            emit_event(evt_tx, egui_ctx, BackgroundSyncEvent::OAuthCompleted(msg));
+            emit_event(
+                evt_tx,
+                egui_ctx,
+                BackgroundSyncEvent::OAuthCompleted {
+                    account_id: params.account_id,
+                    message: msg,
+                },
+            );
         }
         Err(err) => {
             crate::logging::log_error(&format!("OAuth failed: {err}"));
@@ -263,9 +270,11 @@ async fn execute_oauth_flow(
     evt_tx: &Sender<BackgroundSyncEvent>,
     egui_ctx: &eframe::egui::Context,
 ) -> Result<String, String> {
-    let listener = LoopbackOAuthListener::bind_localhost()
-        .await
-        .map_err(|e| e.to_string())?;
+    let listener = match params.provider {
+        ProviderKind::M365 => LoopbackOAuthListener::bind_localhost_root().await,
+        _ => LoopbackOAuthListener::bind_localhost().await,
+    }
+    .map_err(|e| e.to_string())?;
     let pkce = PkcePair::generate();
     let (auth_url, scope) = match params.provider {
         ProviderKind::Google => (
@@ -342,33 +351,35 @@ async fn execute_oauth_flow(
         .set(&params.account_id, creds)
         .map_err(|e| e.to_string())?;
 
-    if let Some(ref email) = fetched_email
-        && let Ok(mut engine) = Engine::open(
-            db_path,
-            backup_dir.to_path_buf(),
-            None,
-            Box::new(FileCredentialStore::new(creds_path.to_path_buf())),
-        )
-        && let Ok(CommandOutput::Accounts { accounts }) = engine.dispatch(Command::ListAccounts)
+    if let Ok(mut engine) = Engine::open(
+        db_path,
+        backup_dir.to_path_buf(),
+        None,
+        Box::new(FileCredentialStore::new(creds_path.to_path_buf())),
+    ) && let Ok(CommandOutput::Accounts { accounts }) = engine.dispatch(Command::ListAccounts)
         && let Some(mut acc) = accounts.iter().find(|a| a.id == params.account_id).cloned()
     {
-        acc.account_email = Some(email.clone());
-        let name_is_default = acc.name.starts_with("Google Contacts")
-            || acc.name.starts_with("Microsoft 365")
-            || acc.name.trim().is_empty();
-        if name_is_default {
-            let candidate = match acc.provider {
-                ProviderKind::Google => format!("Google ({email})"),
-                ProviderKind::M365 => format!("Microsoft 365 ({email})"),
-                _ => acc.name.clone(),
-            };
-            let taken = accounts.iter().any(|other| {
-                other.id != acc.id
-                    && other.provider == acc.provider
-                    && other.name.eq_ignore_ascii_case(&candidate)
-            });
-            if !taken {
-                acc.name = candidate;
+        acc.last_error = None;
+        acc.enabled = true;
+        if let Some(ref email) = fetched_email {
+            acc.account_email = Some(email.clone());
+            let name_is_default = acc.name.starts_with("Google Contacts")
+                || acc.name.starts_with("Microsoft 365")
+                || acc.name.trim().is_empty();
+            if name_is_default {
+                let candidate = match acc.provider {
+                    ProviderKind::Google => format!("Google ({email})"),
+                    ProviderKind::M365 => format!("Microsoft 365 ({email})"),
+                    _ => acc.name.clone(),
+                };
+                let taken = accounts.iter().any(|other| {
+                    other.id != acc.id
+                        && other.provider == acc.provider
+                        && other.name.eq_ignore_ascii_case(&candidate)
+                });
+                if !taken {
+                    acc.name = candidate;
+                }
             }
         }
         let _ = engine.dispatch(Command::UpdateAccount { account: acc });

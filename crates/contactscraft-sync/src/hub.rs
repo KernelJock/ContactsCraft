@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::log::{sync_log_error, sync_log_info};
 use crate::types::{
-    AccountSyncReport, ProviderClient, ProviderCredentials, PullResult, PushResult,
+    AccountSyncReport, ProviderClient, ProviderCredentials, PullResult, PushBatchItem, PushResult,
     RemoteContactRecord, SyncCycleReport, SyncError,
 };
 
@@ -199,9 +200,17 @@ fn is_baseline_unchanged(
         .metadata
         .get("last_synced_remote_hash")
         .map(String::as_str);
+    let last_remote_photo = existing
+        .metadata
+        .get("last_synced_remote_photo_hash")
+        .map(String::as_str);
     let avatar_unchanged = rec.avatar_hash.as_deref().is_none_or(|av| {
         existing.last_synced_avatar_hash.as_deref() == Some(av)
             || matched.avatar_hash.as_deref() == Some(av)
+            || last_remote_photo == Some(av)
+            || (last_remote_photo.is_none()
+                && existing.last_pushed_photo_hash.is_some()
+                && existing.last_pushed_photo_hash.as_deref() == matched.avatar_hash.as_deref())
     });
     if prev_remote == Some(remote_content_hash) && avatar_unchanged {
         return true;
@@ -468,6 +477,35 @@ fn clear_provider_queue_flags(
     });
 }
 
+fn refresh_unchanged_link_metadata(
+    link: &mut ProviderLink,
+    rec: &RemoteContactRecord,
+    remote_content_hash: String,
+) {
+    if let Some(et) = &rec.etag {
+        link.etag = Some(et.clone());
+    }
+    if let Some(gmeta) = rec.metadata.get("google_contact_metadata") {
+        link.metadata
+            .insert("google_contact_metadata".to_owned(), gmeta.clone());
+    }
+    if link.last_synced_avatar_hash.is_none() && rec.avatar_hash.is_some() {
+        link.last_synced_avatar_hash = rec.avatar_hash.clone();
+    }
+    if let Some(av) = &rec.avatar_hash
+        && link
+            .metadata
+            .get("last_synced_remote_photo_hash")
+            .map(String::as_str)
+            != Some(av.as_str())
+    {
+        link.metadata
+            .insert("last_synced_remote_photo_hash".to_owned(), av.clone());
+    }
+    link.metadata
+        .insert("last_synced_remote_hash".to_owned(), remote_content_hash);
+}
+
 fn apply_pull_result(
     state: &mut HubState,
     account: &AccountConfig,
@@ -538,14 +576,7 @@ fn apply_pull_result(
                     matched.avatar_hash = rec.avatar_hash.clone();
                 }
                 if let Some(link) = matched.links.get_mut(&link_key) {
-                    if let Some(et) = &rec.etag {
-                        link.etag = Some(et.clone());
-                    }
-                    if link.last_synced_avatar_hash.is_none() && rec.avatar_hash.is_some() {
-                        link.last_synced_avatar_hash = rec.avatar_hash.clone();
-                    }
-                    link.metadata
-                        .insert("last_synced_remote_hash".to_owned(), remote_content_hash);
+                    refresh_unchanged_link_metadata(link, rec, remote_content_hash);
                 }
                 continue;
             }
@@ -560,6 +591,12 @@ fn apply_pull_result(
                 .as_ref()
                 .map(|l| l.metadata.clone())
                 .unwrap_or_default();
+            if let Some(gmeta) = rec.metadata.get("google_contact_metadata") {
+                metadata.insert("google_contact_metadata".to_owned(), gmeta.clone());
+            }
+            if let Some(av) = &rec.avatar_hash {
+                metadata.insert("last_synced_remote_photo_hash".to_owned(), av.clone());
+            }
             metadata.insert("last_synced_remote_hash".to_owned(), remote_content_hash);
 
             let baseline_hash = if remote_applied {
@@ -601,6 +638,12 @@ fn apply_pull_result(
                 AccountProfile::All => ContactProfile::Shared,
             };
             let mut metadata = BTreeMap::new();
+            if let Some(gmeta) = rec.metadata.get("google_contact_metadata") {
+                metadata.insert("google_contact_metadata".to_owned(), gmeta.clone());
+            }
+            if let Some(av) = &rec.avatar_hash {
+                metadata.insert("last_synced_remote_photo_hash".to_owned(), av.clone());
+            }
             metadata.insert("last_synced_remote_hash".to_owned(), remote_content_hash);
             created.links.insert(
                 link_key.clone(),
@@ -694,19 +737,25 @@ fn record_push_success(
     let new_hash = compute_contact_hash(contact);
     let content_hash = compute_contact_content_hash(contact);
     let prev = contact.links.get(link_key).cloned();
-    let av_hash = res
+    let prev_av = prev
+        .as_ref()
+        .and_then(|p| p.last_synced_avatar_hash.clone());
+    let prev_pushed_photo = prev.as_ref().and_then(|p| p.last_pushed_photo_hash.clone());
+    let next_av = res.synced_avatar_hash.clone().or(prev_av);
+    let next_pushed_photo = res
         .synced_avatar_hash
         .clone()
-        .or_else(|| {
-            prev.as_ref()
-                .and_then(|p| p.last_synced_avatar_hash.clone())
-        })
-        .or_else(|| contact.avatar_hash.clone());
+        .or_else(|| prev_pushed_photo.clone());
     let mut metadata = prev
         .as_ref()
         .map(|p| p.metadata.clone())
         .unwrap_or_default();
     metadata.extend(res.metadata);
+    if let Some(new_av) = res.synced_avatar_hash.as_deref()
+        && prev_pushed_photo.as_deref() != Some(new_av)
+    {
+        metadata.remove("last_synced_remote_photo_hash");
+    }
     metadata.insert("last_synced_remote_hash".to_owned(), content_hash);
     contact.links.insert(
         link_key.to_owned(),
@@ -717,8 +766,8 @@ fn record_push_success(
                 .etag
                 .or_else(|| prev.as_ref().and_then(|p| p.etag.clone())),
             last_synced_hash: Some(new_hash),
-            last_synced_avatar_hash: av_hash.clone(),
-            last_pushed_photo_hash: contact.avatar_hash.clone().or(av_hash),
+            last_synced_avatar_hash: next_av,
+            last_pushed_photo_hash: next_pushed_photo,
             last_pushed_at: Some(now),
             raw_vcard: res
                 .raw_vcard
@@ -870,23 +919,46 @@ async fn execute_account_push(
 ) {
     let link_key = ctx.acc.id.trim().to_ascii_lowercase();
     let groups_snapshot = state.groups.clone();
-    for contact in &mut state.contacts {
-        if !should_push_contact(contact, ctx.acc, &groups_snapshot) {
-            continue;
-        }
-        let existing_link = contact.links.get(&link_key).cloned();
-        let group_names = contact_group_names(contact, &groups_snapshot);
-        match ctx
-            .client
-            .push(
-                ctx.creds,
-                contact,
-                existing_link.as_ref(),
-                ctx.remote_snapshot,
-                &group_names,
-            )
+    let candidates: Vec<(usize, Vec<String>)> = state
+        .contacts
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| should_push_contact(c, ctx.acc, &groups_snapshot))
+        .map(|(idx, c)| (idx, contact_group_names(c, &groups_snapshot)))
+        .collect();
+    if candidates.is_empty() {
+        sync_log_info(&format!(
+            "Phase 3 push skipped (account={}, candidates=0)",
+            ctx.acc.id
+        ));
+        return;
+    }
+    sync_log_info(&format!(
+        "Phase 3 push started (account={}, candidates={})",
+        ctx.acc.id,
+        candidates.len()
+    ));
+
+    let results = {
+        let items: Vec<PushBatchItem<'_>> = candidates
+            .iter()
+            .map(|(idx, gnames)| {
+                let contact = &state.contacts[*idx];
+                PushBatchItem {
+                    contact,
+                    existing_link: contact.links.get(&link_key),
+                    group_names: gnames.as_slice(),
+                }
+            })
+            .collect();
+        ctx.client
+            .push_batch(ctx.creds, &items, ctx.remote_snapshot)
             .await
-        {
+    };
+
+    for ((idx, _), outcome) in candidates.into_iter().zip(results) {
+        let contact = &mut state.contacts[idx];
+        match outcome {
             Ok(res) if res.skipped => {
                 acc_report.skipped += 1;
                 record_skipped_push(contact, ctx.acc, &link_key, ctx.clear_generic, res);
@@ -904,6 +976,10 @@ async fn execute_account_push(
             }
         }
     }
+    sync_log_info(&format!(
+        "Phase 3 push finished (account={}, pushed={}, skipped={}, conflicts={})",
+        ctx.acc.id, acc_report.pushed, acc_report.skipped, acc_report.conflicts
+    ));
 }
 
 /// Parameters passed to `HubSyncEngine::sync_with_connectors`.
@@ -983,11 +1059,27 @@ impl HubSyncEngine {
                 match (connectors.get(&acc.id), credentials.get(&acc.id)) {
                     (Some(client), Some(creds)) => {
                         let token = state.sync_tokens.get(&acc.id).map(String::as_str);
+                        sync_log_info(&format!(
+                            "Phase 1 pull started (account={}, incremental={})",
+                            acc.id,
+                            token.is_some()
+                        ));
                         match client.pull(creds, token).await {
                             Ok(pull) => {
+                                sync_log_info(&format!(
+                                    "Phase 1 pull completed (account={}, records={}, deleted={}, groups={})",
+                                    acc.id,
+                                    pull.records.len(),
+                                    pull.deleted_remote_ids.len(),
+                                    pull.groups.len()
+                                ));
                                 pull_results.insert(acc.id.to_ascii_lowercase(), pull);
                             }
                             Err(err) => {
+                                sync_log_error(&format!(
+                                    "Phase 1 pull failed (account={}): {err}",
+                                    acc.id
+                                ));
                                 acc_report.error = Some(err.to_string());
                             }
                         }

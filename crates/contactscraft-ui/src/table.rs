@@ -809,16 +809,78 @@ fn render_header_row(
                     });
                 });
                 ui.separator();
-                for &col in crate::state::ALL_COLUMNS {
+                ui.label(
+                    RichText::new("VISIBLE (USE ARROWS TO REORDER)")
+                        .font(semibold_font(9.5))
+                        .color(palette.text_muted),
+                );
+                let visible_snapshot = state.visible_columns.clone();
+                for (idx, &col) in visible_snapshot.iter().enumerate() {
                     if col == ColumnId::Name {
+                        ui.label(
+                            RichText::new("  Name (pinned)")
+                                .small()
+                                .color(palette.text_muted),
+                        );
                         continue;
                     }
-                    let mut checked = state.visible_columns.contains(&col);
-                    if ui.checkbox(&mut checked, col.label()).changed() {
-                        if checked {
-                            state.visible_columns.push(col);
-                        } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let mut checked = true;
+                        if ui.checkbox(&mut checked, col.label()).changed() && !checked {
                             state.visible_columns.retain(|c| *c != col);
+                            return;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_down = idx + 1 < state.visible_columns.len();
+                            if column_order_arrow_button(
+                                ui,
+                                false,
+                                can_down,
+                                palette,
+                                "Move down (shift column right)",
+                            )
+                            .clicked()
+                                && let Some(pos) =
+                                    state.visible_columns.iter().position(|c| *c == col)
+                                && pos + 1 < state.visible_columns.len()
+                            {
+                                state.visible_columns.swap(pos, pos + 1);
+                            }
+                            let can_up = idx > 1;
+                            if column_order_arrow_button(
+                                ui,
+                                true,
+                                can_up,
+                                palette,
+                                "Move up (shift column left)",
+                            )
+                            .clicked()
+                                && let Some(pos) =
+                                    state.visible_columns.iter().position(|c| *c == col)
+                                && pos > 1
+                            {
+                                state.visible_columns.swap(pos - 1, pos);
+                            }
+                        });
+                    });
+                }
+                let hidden: Vec<ColumnId> = crate::state::ALL_COLUMNS
+                    .iter()
+                    .copied()
+                    .filter(|c| *c != ColumnId::Name && !state.visible_columns.contains(c))
+                    .collect();
+                if !hidden.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("HIDDEN")
+                            .font(semibold_font(9.5))
+                            .color(palette.text_muted),
+                    );
+                    for col in hidden {
+                        let mut checked = false;
+                        if ui.checkbox(&mut checked, col.label()).changed() && checked {
+                            state.visible_columns.push(col);
                         }
                     }
                 }
@@ -1212,6 +1274,11 @@ fn is_inline_editable(col: ColumnId) -> bool {
             | ColumnId::Email
             | ColumnId::Phone
             | ColumnId::City
+            | ColumnId::Region
+            | ColumnId::Country
+            | ColumnId::Address
+            | ColumnId::Birthday
+            | ColumnId::Notes
     )
 }
 
@@ -1285,6 +1352,58 @@ fn apply_inline_edit(
                     formatted: Some(trimmed.to_owned()),
                 });
             }
+        }
+        ColumnId::Region => {
+            if let Some(first) = next.addresses.first_mut() {
+                first.state = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            } else if !trimmed.is_empty() {
+                next.addresses.push(AddressEntry {
+                    label: "Work".to_owned(),
+                    street: None,
+                    city: None,
+                    state: Some(trimmed.to_owned()),
+                    zip: None,
+                    country: None,
+                    formatted: Some(trimmed.to_owned()),
+                });
+            }
+        }
+        ColumnId::Country => {
+            if let Some(first) = next.addresses.first_mut() {
+                first.country = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            } else if !trimmed.is_empty() {
+                next.addresses.push(AddressEntry {
+                    label: "Work".to_owned(),
+                    street: None,
+                    city: None,
+                    state: None,
+                    zip: None,
+                    country: Some(trimmed.to_owned()),
+                    formatted: Some(trimmed.to_owned()),
+                });
+            }
+        }
+        ColumnId::Address => {
+            if let Some(first) = next.addresses.first_mut() {
+                first.street = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                first.formatted = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            } else if !trimmed.is_empty() {
+                next.addresses.push(AddressEntry {
+                    label: "Work".to_owned(),
+                    street: Some(trimmed.to_owned()),
+                    city: None,
+                    state: None,
+                    zip: None,
+                    country: None,
+                    formatted: Some(trimmed.to_owned()),
+                });
+            }
+        }
+        ColumnId::Birthday => {
+            next.birthday = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        ColumnId::Notes => {
+            next.notes = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
         _ => {}
     }
@@ -1568,8 +1687,11 @@ fn render_cell(
                 palette.text
             };
             let display = if is_empty { "—" } else { val };
-            cell_ui
-                .add(egui::Label::new(RichText::new(display).size(12.5).color(color)).truncate());
+            cell_ui.add(
+                egui::Label::new(RichText::new(display).size(12.5).color(color))
+                    .truncate()
+                    .selectable(false),
+            );
         }
     }
 
@@ -1637,7 +1759,8 @@ fn render_name_cell(
                             .font(semibold_font(12.5))
                             .color(palette.text),
                     )
-                    .truncate(),
+                    .truncate()
+                    .selectable(false),
                 );
             });
         } else {
@@ -1650,7 +1773,8 @@ fn render_name_cell(
                             .font(semibold_font(12.5))
                             .color(palette.text),
                     )
-                    .truncate(),
+                    .truncate()
+                    .selectable(false),
                 );
                 ui.add(
                     egui::Label::new(
@@ -1658,7 +1782,8 @@ fn render_name_cell(
                             .size(11.0)
                             .color(palette.text_muted),
                     )
-                    .truncate(),
+                    .truncate()
+                    .selectable(false),
                 );
             });
         }
@@ -1686,6 +1811,57 @@ fn render_name_cell(
     star_clicked
 }
 
+fn truncate_label(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{prefix}…")
+    }
+}
+
+/// Build a concise account label for `SOURCES` column pills (preferring email local-part).
+#[must_use]
+pub fn short_source_badge_label(
+    acc: &contactscraft_core::AccountConfig,
+    fallback_provider_label: &str,
+) -> String {
+    if let Some(email) = acc
+        .account_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let local = email.split('@').next().unwrap_or(email);
+        if !local.is_empty() {
+            return truncate_label(local, 14);
+        }
+    }
+    if acc.provider == ProviderKind::MacOs
+        && (acc.name.starts_with("Local macOS") || acc.name.starts_with("macOS"))
+    {
+        return "macOS".to_owned();
+    }
+    let name = acc.name.trim();
+    if let Some(start) = name.find('(')
+        && let Some(end) = name.rfind(')')
+        && end > start + 1
+    {
+        let inner = name[start + 1..end].trim();
+        let candidate = inner.split('@').next().unwrap_or(inner).trim();
+        if !candidate.is_empty() {
+            return truncate_label(candidate, 14);
+        }
+    }
+    if name.is_empty() {
+        fallback_provider_label.to_owned()
+    } else {
+        truncate_label(name, 14)
+    }
+}
+
 fn render_sources_cell(
     ui: &mut Ui,
     state: &UiState,
@@ -1697,8 +1873,36 @@ fn render_sources_cell(
         ui.label(RichText::new("Local").small().color(palette.text_muted));
         return;
     }
-    ui.spacing_mut().item_spacing.x = 4.0;
-    for key in keys.into_iter().take(3) {
+    let total = keys.len();
+    let max_visible = 2usize;
+    let all_tooltips: Vec<String> = keys
+        .iter()
+        .map(|key| {
+            let (base_label, _, _) = provider_badge_style(key, palette);
+            let matched_acc = state.accounts.iter().find(|a| &a.id == key).or_else(|| {
+                let matching: Vec<_> = state
+                    .accounts
+                    .iter()
+                    .filter(|a| a.provider.as_key() == key)
+                    .collect();
+                (matching.len() == 1).then(|| matching[0])
+            });
+            matched_acc.map_or_else(
+                || base_label.to_owned(),
+                |acc| {
+                    let disp = account_display_name(acc);
+                    if disp.eq_ignore_ascii_case(&acc.name) {
+                        acc.name.clone()
+                    } else {
+                        format!("{} ({disp})", acc.name)
+                    }
+                },
+            )
+        })
+        .collect();
+
+    ui.spacing_mut().item_spacing.x = 3.0;
+    for (idx, key) in keys.into_iter().take(max_visible).enumerate() {
         let kind = provider_kind_from_key(&key);
         let (base_label, fg, bg) = provider_badge_style(&key, palette);
         let matched_acc = state.accounts.iter().find(|a| a.id == key).or_else(|| {
@@ -1709,55 +1913,107 @@ fn render_sources_cell(
                 .collect();
             (matching.len() == 1).then(|| matching[0])
         });
-        let tooltip = matched_acc.map_or_else(
+        let badge_label = matched_acc.map_or_else(
             || base_label.to_owned(),
-            |acc| {
-                let disp = account_display_name(acc);
-                if disp.eq_ignore_ascii_case(&acc.name) {
-                    acc.name.clone()
-                } else {
-                    format!("{} ({disp})", acc.name)
-                }
-            },
+            |acc| truncate_label(&short_source_badge_label(acc, base_label), 9),
         );
-        let multi_of_kind = state.accounts.iter().filter(|a| a.provider == kind).count() > 1;
-        let badge_label = match (multi_of_kind, matched_acc) {
-            (true, Some(acc)) => {
-                let short = account_display_name(acc);
-                let hint: String = short
-                    .split('@')
-                    .next()
-                    .unwrap_or(short)
-                    .chars()
-                    .take(6)
-                    .collect();
-                if hint.is_empty() {
-                    base_label.to_owned()
-                } else {
-                    format!("{base_label}·{hint}")
-                }
-            }
-            _ => base_label.to_owned(),
-        };
         let resp = egui::Frame::NONE
             .fill(bg)
             .stroke(Stroke::new(1.0, palette.border))
             .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::symmetric(5, 2))
+            .inner_margin(Margin::symmetric(4, 1))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    paint_provider_icon(ui, kind, 12.0, palette);
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    paint_provider_icon(ui, kind, 10.0, palette);
                     ui.label(
                         RichText::new(badge_label)
-                            .font(semibold_font(10.5))
+                            .font(semibold_font(9.5))
                             .color(fg),
                     );
                 });
             })
             .response;
-        resp.on_hover_text(tooltip);
+        if let Some(tip) = all_tooltips.get(idx) {
+            resp.on_hover_text(tip);
+        }
     }
+    if total > max_visible {
+        let extra = total - max_visible;
+        let overflow_tip = all_tooltips.join("\n");
+        let resp = egui::Frame::NONE
+            .fill(palette.control)
+            .stroke(Stroke::new(1.0, palette.border))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::symmetric(4, 1))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("+{extra}"))
+                        .font(semibold_font(9.5))
+                        .color(palette.text_muted),
+                );
+            })
+            .response;
+        resp.on_hover_text(overflow_tip);
+    }
+}
+
+fn column_order_arrow_button(
+    ui: &mut Ui,
+    up: bool,
+    enabled: bool,
+    palette: &ThemePalette,
+    tooltip: &str,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 22.0), sense);
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            palette.panel
+        } else if resp.is_pointer_button_down_on() || resp.hovered() {
+            palette.accent_soft
+        } else {
+            palette.control
+        };
+        let border = if enabled && resp.hovered() {
+            palette.accent
+        } else {
+            palette.border
+        };
+        let fg = if !enabled {
+            palette.text_muted.gamma_multiply(0.45)
+        } else if resp.hovered() {
+            palette.accent
+        } else {
+            palette.text
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(4), fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let c = rect.center();
+        let dx = 4.2;
+        let dy = 2.6;
+        let stroke = Stroke::new(1.75, fg);
+        if up {
+            let tip = egui::pos2(c.x, c.y - dy);
+            p.line_segment([egui::pos2(c.x - dx, c.y + dy), tip], stroke);
+            p.line_segment([tip, egui::pos2(c.x + dx, c.y + dy)], stroke);
+        } else {
+            let tip = egui::pos2(c.x, c.y + dy);
+            p.line_segment([egui::pos2(c.x - dx, c.y - dy), tip], stroke);
+            p.line_segment([tip, egui::pos2(c.x + dx, c.y - dy)], stroke);
+        }
+    }
+    resp.on_hover_text(tooltip)
 }
 
 fn render_groups_cell(

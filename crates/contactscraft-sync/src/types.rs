@@ -235,6 +235,14 @@ pub trait SyncConnector {
     fn check_health(&self) -> Result<(), SyncError>;
 }
 
+/// Single contact entry queued for a batched provider push.
+#[derive(Debug, Clone, Copy)]
+pub struct PushBatchItem<'a> {
+    pub contact: &'a CanonicalContact,
+    pub existing_link: Option<&'a contactscraft_core::ProviderLink>,
+    pub group_names: &'a [String],
+}
+
 /// Boxed async future alias to avoid requiring the `async-trait` proc macro crate.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -259,6 +267,32 @@ pub trait ProviderClient: Send + Sync {
         existing_remote: &'a [RemoteContactRecord],
         group_names: &'a [String],
     ) -> BoxFuture<'a, Result<PushResult, SyncError>>;
+
+    /// Push multiple canonical contacts in one cycle. Connectors that support native batch
+    /// endpoints (such as Google People API) override this to avoid per-contact rate limits.
+    fn push_batch<'a>(
+        &'a self,
+        creds: &'a ProviderCredentials,
+        items: &'a [PushBatchItem<'a>],
+        existing_remote: &'a [RemoteContactRecord],
+    ) -> BoxFuture<'a, Vec<Result<PushResult, SyncError>>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(items.len());
+            for item in items {
+                results.push(
+                    self.push(
+                        creds,
+                        item.contact,
+                        item.existing_link,
+                        existing_remote,
+                        item.group_names,
+                    )
+                    .await,
+                );
+            }
+            results
+        })
+    }
 
     /// Delete a contact record on the remote provider.
     fn delete_contact<'a>(

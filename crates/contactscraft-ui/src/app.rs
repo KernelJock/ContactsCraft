@@ -97,6 +97,7 @@ impl ContactsCraftApp {
         self.state.backup_retention_count = prefs.retention_count.clamp(1, 500);
         self.state.backup_retention_draft = self.state.backup_retention_count.to_string();
         self.state.auto_backup_before_sync = prefs.auto_backup_before_sync;
+        self.state.inspector_width = (prefs.inspector_width as f32).clamp(320.0, 680.0);
         let _ = self.engine.dispatch(Command::UpdateBackupSettings {
             retention_count: self.state.backup_retention_count,
             auto_backup_before_sync: self.state.auto_backup_before_sync,
@@ -131,6 +132,7 @@ impl ContactsCraftApp {
                 .collect(),
             retention_count: self.state.backup_retention_count,
             auto_backup_before_sync: self.state.auto_backup_before_sync,
+            inspector_width: self.state.inspector_width.round().clamp(320.0, 680.0) as u32,
             ..AppPrefs::default()
         }
     }
@@ -301,8 +303,12 @@ impl ContactsCraftApp {
         } else {
             self.state.filter_match_ids = None;
         }
-        if matches!(nav, NavSection::Duplicates) {
-            self.state.merge_tab = MergeTab::Duplicates;
+        if matches!(nav, NavSection::Duplicates | NavSection::Hygiene) {
+            self.state.merge_tab = if nav == NavSection::Hygiene {
+                MergeTab::Hygiene
+            } else {
+                MergeTab::Duplicates
+            };
             self.open_modal(ActiveModal::MergeAndFix);
             if matches!(
                 self.state.nav,
@@ -316,7 +322,43 @@ impl ContactsCraftApp {
             }
             return;
         }
+        let entering_activity =
+            self.state.nav != NavSection::Activity && nav == NavSection::Activity;
+        let is_utility_screen = matches!(
+            nav,
+            NavSection::Dashboard
+                | NavSection::SyncSources
+                | NavSection::Backups
+                | NavSection::Trash
+                | NavSection::Activity
+        );
+        if is_utility_screen && self.state.inspector.is_some() && !self.inspector_is_dirty() {
+            self.state.inspector = None;
+            self.state.inspector_discard_confirm = false;
+            self.state.inspector_pending_draft = None;
+        }
         self.state.nav = nav;
+        if entering_activity {
+            self.reload();
+        }
+    }
+
+    /// Open a new contact draft and launch the Smart Fill paste parser modal.
+    pub fn open_quick_add_smart_fill(&mut self) {
+        if matches!(
+            self.state.nav,
+            NavSection::Dashboard
+                | NavSection::SyncSources
+                | NavSection::Backups
+                | NavSection::Trash
+                | NavSection::Activity
+        ) {
+            self.state.nav = NavSection::AllContacts;
+        }
+        self.state.inspector = Some(ContactDraft::new_empty());
+        self.state.inspector_discard_confirm = false;
+        self.state.inspector_pending_draft = None;
+        self.open_modal(ActiveModal::SmartFill);
     }
 
     /// Open a modal dialog.

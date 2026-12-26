@@ -157,7 +157,7 @@ impl LoopbackOAuthListener {
     }
 
     /// Bind an ephemeral `127.0.0.1:0` callback socket advertising `http://localhost:{port}/callback`
-    /// (matching V1 OAuth app registrations for Microsoft Entra and Google).
+    /// (matching Google desktop OAuth loopback registrations).
     pub async fn bind_localhost() -> Result<Self, SyncError> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -169,6 +169,23 @@ impl LoopbackOAuthListener {
         Ok(Self {
             listener,
             redirect_uri: format!("http://localhost:{port}/callback"),
+        })
+    }
+
+    /// Bind an ephemeral `127.0.0.1:0` callback socket advertising `http://localhost:{port}`
+    /// with root path `/` (matching Microsoft Entra ID Mobile & Desktop `http://localhost`
+    /// registrations, where any ephemeral port is allowed only on the root path).
+    pub async fn bind_localhost_root() -> Result<Self, SyncError> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| SyncError::Auth(format!("failed binding loopback socket: {e}")))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| SyncError::Auth(e.to_string()))?
+            .port();
+        Ok(Self {
+            listener,
+            redirect_uri: format!("http://localhost:{port}"),
         })
     }
 
@@ -205,7 +222,7 @@ impl LoopbackOAuthListener {
                     continue;
                 }
             };
-            if parsed.path() != "/callback" {
+            if parsed.path() != "/callback" && parsed.path() != "/" {
                 write_html_response(&mut socket, 404, "Not found").await;
                 continue;
             }
@@ -352,6 +369,16 @@ pub async fn exchange_oauth_code(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| SyncError::Auth("token response missing access_token".to_owned()))?
         .to_owned();
+    if params
+        .scope
+        .is_some_and(|s| s.contains("https://www.googleapis.com/auth/contacts"))
+        && let Some(granted) = json.get("scope").and_then(serde_json::Value::as_str)
+        && !granted.contains("contacts")
+    {
+        return Err(SyncError::Auth(
+            "Google Contacts permission was not granted. Please sign in again and check the Contacts access box on the Google consent screen.".to_owned(),
+        ));
+    }
     let refresh_token = json
         .get("refresh_token")
         .and_then(serde_json::Value::as_str)

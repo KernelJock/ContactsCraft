@@ -126,17 +126,18 @@ impl ProviderClient for MacOsContactsConnector {
         _creds: &'a ProviderCredentials,
         remote_id: &'a str,
     ) -> BoxFuture<'a, Result<bool, SyncError>> {
+        let enabled = self.enabled_cloud_providers.clone();
         let rid = remote_id.to_owned();
         Box::pin(async move {
             #[cfg(target_os = "macos")]
             {
-                tokio::task::spawn_blocking(move || native::delete_blocking(&rid))
+                tokio::task::spawn_blocking(move || native::delete_blocking(&enabled, &rid))
                     .await
                     .map_err(|e| SyncError::Io(format!("macOS Contacts worker failed: {e}")))?
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let _ = rid;
+                let _ = (enabled, rid);
                 Err(SyncError::Unsupported(
                     "Local macOS Contacts is only available on macOS",
                 ))
@@ -1052,6 +1053,38 @@ mod native {
         })
     }
 
+    fn contact_in_skipped_mirrored_container(
+        store: &CNContactStore,
+        remote_id: &str,
+        enabled_cloud_providers: &HashSet<String>,
+    ) -> bool {
+        if enabled_cloud_providers.is_empty() {
+            return false;
+        }
+        let Ok(all_containers) = list_containers(store) else {
+            return false;
+        };
+        let ns_id = NSString::from_str(remote_id);
+        // SAFETY: Valid `NSString` contact identifier passed to standard read-only `CNContainer`
+        // predicate and `CNContactStore::containersMatchingPredicate_error`.
+        let matched_ids: Vec<String> = unsafe {
+            let pred = CNContainer::predicateForContainerOfContactWithIdentifier(&ns_id);
+            store
+                .containersMatchingPredicate_error(Some(&pred))
+                .map(|arr| arr.iter().map(|c| c.identifier().to_string()).collect())
+                .unwrap_or_default()
+        };
+        if matched_ids.is_empty() {
+            return false;
+        }
+        matched_ids.iter().all(|cid| {
+            all_containers
+                .iter()
+                .find(|c| c.id == *cid)
+                .is_some_and(|c| should_skip_mirrored_container(c, enabled_cloud_providers))
+        })
+    }
+
     fn push_blocking_inner(
         enabled_cloud_providers: &HashSet<String>,
         contact: &CanonicalContact,
@@ -1070,6 +1103,18 @@ mod native {
                 .is_some_and(|h| existing_avatar_hash != Some(h));
 
         if let Some(rid) = existing_id.filter(|s| !s.is_empty()) {
+            if contact_in_skipped_mirrored_container(&store, rid, enabled_cloud_providers) {
+                return Ok(PushResult {
+                    remote_id: rid.to_owned(),
+                    etag: None,
+                    raw_vcard: None,
+                    conflict: false,
+                    synced_avatar_hash: contact.avatar_hash.clone(),
+                    skipped: true,
+                    skip_reason: Some("mirrored_cloud_container".to_owned()),
+                    metadata: BTreeMap::new(),
+                });
+            }
             let maybe_existing = match fetch_contact_by_identifier(&store, rid, &keys) {
                 Ok(c) => c,
                 Err((true, _)) => {
@@ -1168,14 +1213,25 @@ mod native {
         }
     }
 
-    pub(crate) fn delete_blocking(remote_id: &str) -> Result<bool, SyncError> {
-        catch_objc("delete", || delete_blocking_inner(remote_id))
+    pub(crate) fn delete_blocking(
+        enabled_cloud_providers: &HashSet<String>,
+        remote_id: &str,
+    ) -> Result<bool, SyncError> {
+        catch_objc("delete", || {
+            delete_blocking_inner(enabled_cloud_providers, remote_id)
+        })
     }
 
-    fn delete_blocking_inner(remote_id: &str) -> Result<bool, SyncError> {
+    fn delete_blocking_inner(
+        enabled_cloud_providers: &HashSet<String>,
+        remote_id: &str,
+    ) -> Result<bool, SyncError> {
         check_authorization()?;
         // SAFETY: `CNContactStore::new()` allocates a thread-safe store handle.
         let store = unsafe { CNContactStore::new() };
+        if contact_in_skipped_mirrored_container(&store, remote_id, enabled_cloud_providers) {
+            return Ok(true);
+        }
         let keys = fetch_keys(false);
         let existing = match fetch_contact_by_identifier(&store, remote_id, &keys) {
             Ok(Some(c)) => c,

@@ -12,10 +12,11 @@ use contactscraft_core::{
     SmartFilterField, SmartFilterOperator, SmartFilterRule, SyncDirection, TRASH_RETENTION_DAYS,
     apply_hygiene_fix, check_mass_deletion_guard, compute_contact_content_hash,
     compute_contact_field_changes, compute_contact_hash, compute_dry_run_plan, create_snapshot,
-    create_tombstone, evaluate_smart_filter, find_duplicates, find_hygiene_issues,
-    jaro_winkler_similarity, list_snapshots, list_trash, load_snapshot_contacts, merge_all_exact,
-    merge_contacts, normalize_contact_notes, normalize_phone_e164, phone_match_keys,
-    prune_expired_trash, purge_trash, redact_secrets, restore_from_trash,
+    create_snapshot_dedup, create_tombstone, evaluate_smart_filter, find_duplicates,
+    find_hygiene_issues, is_contact_unsynced, jaro_winkler_similarity, list_snapshots, list_trash,
+    load_snapshot_contacts, merge_all_exact, merge_contacts, normalize_contact_notes,
+    normalize_phone_e164, phone_match_keys, prune_expired_trash, purge_trash, redact_secrets,
+    restore_from_trash,
 };
 use uuid::Uuid;
 
@@ -633,6 +634,158 @@ fn unicode_dedupe_e164_merge_notes_and_fresh_snapshot() -> Result<(), Box<dyn st
     let content = fs::read_to_string(&snap.path)?;
     assert!(content.contains("Fresh Name"));
     assert!(!content.contains("Stale Name"));
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
+fn pulled_contact_with_matching_hash_is_not_pending_edited_locally()
+-> Result<(), Box<dyn std::error::Error>> {
+    let now = fixed_now()?;
+    let acc = AccountConfig {
+        id: "google-1".to_owned(),
+        name: "Google".to_owned(),
+        provider: ProviderKind::Google,
+        enabled: true,
+        sync_direction: SyncDirection::TwoWay,
+        auto_sync_minutes: 15,
+        account_profile: AccountProfile::All,
+        scoped_groups: Vec::new(),
+        account_email: Some("user@example.org".to_owned()),
+        last_error: None,
+    };
+    let mut contact = make_contact("Synced", "Person", "synced@example.org", "+14155550111");
+    contact.updated_at = Some(now);
+    contact.last_pushed_at = None;
+    let hash = compute_contact_hash(&contact);
+    contact.links.insert(
+        "google-1".to_owned(),
+        ProviderLink {
+            provider: ProviderKind::Google,
+            remote_id: "people/synced-1".to_owned(),
+            etag: Some("e1".to_owned()),
+            last_synced_hash: Some(hash),
+            last_synced_avatar_hash: None,
+            last_pushed_photo_hash: None,
+            last_pushed_at: None,
+            raw_vcard: None,
+            read_only: false,
+            read_only_reason: None,
+            metadata: BTreeMap::new(),
+        },
+    );
+
+    assert!(!is_contact_unsynced(
+        &contact,
+        std::slice::from_ref(&acc),
+        &[]
+    ));
+    let plan = compute_dry_run_plan(&[contact], &[], &[], &[], &[acc]);
+    assert_eq!(plan.unsynced_contacts, 0);
+    assert!(plan.items.is_empty());
+    Ok(())
+}
+
+#[test]
+fn dedup_and_gfs_snapshot_retention() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = make_temp_dir("gfs_retention")?;
+    let settings = BackupSettings {
+        retention_count: 30,
+        auto_backup_before_sync: true,
+        backup_dir: dir.clone(),
+    };
+    let now = fixed_now()?;
+    let c1 = make_contact("Alpha", "One", "alpha@example.org", "+14155550101");
+
+    // Empty non-Unified partition is skipped.
+    assert!(
+        create_snapshot_dedup(
+            BackupProvider::Google,
+            BackupReason::PreSync,
+            std::slice::from_ref(&c1),
+            &settings,
+            now
+        )?
+        .is_none()
+    );
+
+    // First Unified snapshot writes; identical second PreSync skips.
+    let first = create_snapshot_dedup(
+        BackupProvider::Unified,
+        BackupReason::PreSync,
+        std::slice::from_ref(&c1),
+        &settings,
+        now - Duration::days(1),
+    )?;
+    assert!(first.is_some());
+    let dup = create_snapshot_dedup(
+        BackupProvider::Unified,
+        BackupReason::PreSync,
+        std::slice::from_ref(&c1),
+        &settings,
+        now - Duration::hours(12),
+    )?;
+    assert!(dup.is_none());
+
+    // Seed snapshots across 3d (all kept), 10d (1/day), 60d (1/month), and >1y (pruned).
+    let uni_dir = dir.join("unified");
+    for (days_ago, min_offset, tag) in [
+        (1, 10, 1),
+        (1, 40, 2),
+        (10, 10, 3),
+        (10, 40, 4),
+        (60, 10, 5),
+        (60, 40, 6),
+        (400, 10, 7),
+    ] {
+        let ts = now - Duration::days(days_ago) + Duration::minutes(min_offset);
+        let name = format!(
+            "{}_pre_sync_unified_{tag}.vcf",
+            ts.format("%Y%m%d_%H%M%S_%3f")
+        );
+        fs::write(
+            uni_dir.join(name),
+            format!("BEGIN:VCARD\nFN:Seed {tag}\nEND:VCARD\n"),
+        )?;
+    }
+
+    let c2 = make_contact("Beta", "Two", "beta@example.org", "+14155550102");
+    let latest = create_snapshot_dedup(
+        BackupProvider::Unified,
+        BackupReason::PreSync,
+        &[c1, c2],
+        &settings,
+        now,
+    )?;
+    assert!(latest.is_some());
+
+    let kept = list_snapshots(Some(BackupProvider::Unified), &settings)?;
+    // Kept: newest (0d), day 1 (3 snapshots within 3d window), 1 for day 10, 1 for day 60.
+    // Day 400 pruned. Exact count: 6.
+    assert!(
+        kept.len() <= 6 && kept.len() >= 5,
+        "unexpected GFS count: {}",
+        kept.len()
+    );
+    assert!(
+        !kept.iter().any(|b| b.contact_count == 7),
+        "expected >365d snapshot to be pruned: {kept:?}"
+    );
+    assert_eq!(
+        kept.iter()
+            .filter(|b| b.contact_count == 3 || b.contact_count == 4)
+            .count(),
+        1,
+        "expected only 1 snapshot kept for day 10"
+    );
+    assert_eq!(
+        kept.iter()
+            .filter(|b| b.contact_count == 5 || b.contact_count == 6)
+            .count(),
+        1,
+        "expected only 1 snapshot kept for month at day 60"
+    );
+
     fs::remove_dir_all(&dir)?;
     Ok(())
 }

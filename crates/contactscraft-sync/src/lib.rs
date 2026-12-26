@@ -4,19 +4,22 @@
 pub mod google;
 pub mod hub;
 pub mod icloud;
+pub mod log;
 pub mod m365;
 pub mod oauth;
 pub mod photo;
 pub mod types;
 
 pub use google::{
-    GOOGLE_BATCH_CREATE_CHUNK_SIZE, GOOGLE_BATCH_DELETE_CHUNK_SIZE, GOOGLE_BATCH_UPDATE_CHUNK_SIZE,
-    GOOGLE_PEOPLE_API_BASE, GOOGLE_PERSON_FIELDS, GoogleConnector,
+    GOOGLE_BATCH_CREATE_CHUNK_SIZE, GOOGLE_BATCH_DELETE_CHUNK_SIZE, GOOGLE_BATCH_GET_CHUNK_SIZE,
+    GOOGLE_BATCH_UPDATE_CHUNK_SIZE, GOOGLE_PEOPLE_API_BASE, GOOGLE_PERSON_FIELDS, GoogleConnector,
     canonical_to_google_person_payload, extract_google_contact_source_etag,
-    find_existing_google_match, is_system_group_resource, person_json_to_record,
+    extract_google_person_etag, find_existing_google_match, is_system_group_resource,
+    person_json_to_record, sanitize_google_contact_metadata,
 };
 pub use hub::{HubState, HubSyncEngine, SyncRunParams};
 pub use icloud::{ICLOUD_CARDDAV_BASE, ICloudConnector};
+pub use log::{SyncLogFn, set_sync_logger};
 pub use m365::{
     GRAPH_API_BASE, M365Connector, canonical_to_graph_payload, find_existing_m365_match,
     graph_json_to_record,
@@ -31,6 +34,7 @@ pub use photo::{
     prepare_icloud_photo_jpeg, prepare_m365_photo_jpeg,
 };
 pub use types::{
-    AccountSyncReport, BoxFuture, ProviderClient, ProviderCredentials, PullResult, PushResult,
-    RemoteContactRecord, RemoteGroupRecord, SyncConnector, SyncCycleReport, SyncError, V1Provider,
+    AccountSyncReport, BoxFuture, ProviderClient, ProviderCredentials, PullResult, PushBatchItem,
+    PushResult, RemoteContactRecord, RemoteGroupRecord, SyncConnector, SyncCycleReport, SyncError,
+    V1Provider,
 };

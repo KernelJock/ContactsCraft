@@ -47,6 +47,8 @@ pub fn render_inspector(
     let groups = &state.groups;
     let name_format = state.name_format;
     let discard_confirm = &mut state.inspector_discard_confirm;
+    let inspector_width = state.inspector_width.clamp(320.0, 680.0);
+    let mut new_width = inspector_width;
     let draft = state.inspector.as_mut()?;
 
     let frame = egui::Frame::NONE
@@ -57,8 +59,30 @@ pub fn render_inspector(
     Panel::right("cc_inspector")
         .frame(frame)
         .resizable(false)
-        .exact_size(360.0)
+        .exact_size(inspector_width)
         .show(ui, |ui| {
+            let panel_rect = ui.max_rect();
+            let handle_rect = egui::Rect::from_min_max(
+                egui::pos2(panel_rect.left() - 18.0, panel_rect.top() - 14.0),
+                egui::pos2(panel_rect.left() - 10.0, panel_rect.bottom() + 14.0),
+            );
+            let handle_resp = ui.interact(
+                handle_rect,
+                ui.make_persistent_id("cc_inspector_resize_handle"),
+                egui::Sense::drag(),
+            );
+            if handle_resp.hovered() || handle_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                ui.painter().vline(
+                    panel_rect.left() - 14.0,
+                    handle_rect.y_range(),
+                    Stroke::new(2.0, palette.accent),
+                );
+            }
+            if handle_resp.dragged() {
+                new_width = (new_width - handle_resp.drag_delta().x).clamp(320.0, 680.0);
+            }
+            handle_resp.on_hover_text("Drag to resize contact panel");
             let content_w = ui.available_width().max(260.0);
             let card_inner_w = (content_w - 26.0).max(200.0);
             ui.set_max_width(content_w);
@@ -101,11 +125,54 @@ pub fn render_inspector(
             }
             ui.add_space(6.0);
 
+            let footer_reserve = 50.0;
+            let scroll_h = (ui.available_height() - footer_reserve).max(120.0);
             ScrollArea::vertical()
+                .max_height(scroll_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_max_width(content_w);
-                    if !draft.is_new {
+                    if draft.is_new {
+                        egui::Frame::NONE
+                            .fill(palette.accent_soft)
+                            .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.35)))
+                            .corner_radius(egui::CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(card_inner_w);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Paste a signature or bio to auto-fill")
+                                            .size(11.5)
+                                            .color(palette.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(catalog.tr("Smart Fill"))
+                                                            .font(semibold_font(11.5))
+                                                            .color(palette.accent),
+                                                    )
+                                                    .fill(palette.raised)
+                                                    .stroke(Stroke::new(1.0, palette.accent))
+                                                    .corner_radius(egui::CornerRadius::same(12)),
+                                                )
+                                                .on_hover_text(
+                                                    "Parse name, email, phone, company, and address from pasted text",
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(InspectorAction::OpenSmartFill);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(8.0);
+                    } else {
                         let mut avatar_ctx = AvatarSectionCtx {
                             ctx: &ctx,
                             cache: avatar_cache,
@@ -209,7 +276,9 @@ pub fn render_inspector(
                     }
                 });
 
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(6.0);
             let can_save = !draft.is_new || draft.has_minimum_identity();
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(can_save, |ui| {
@@ -244,6 +313,7 @@ pub fn render_inspector(
             });
         });
 
+    state.inspector_width = new_width;
     let _ = ActiveModal::None;
     action
 }

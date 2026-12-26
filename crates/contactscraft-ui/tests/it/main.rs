@@ -749,3 +749,63 @@ fn sources_column_filter_by_account_and_edit_credentials_prefills_m365_client_id
     );
     Ok(())
 }
+
+#[test]
+fn short_source_badge_label_and_inspector_width_prefs() {
+    let g1 = contactscraft_core::AccountConfig {
+        id: "google-a".to_owned(),
+        name: "Google (theron.dekok@gmail.com)".to_owned(),
+        provider: contactscraft_core::ProviderKind::Google,
+        enabled: true,
+        sync_direction: contactscraft_core::SyncDirection::TwoWay,
+        auto_sync_minutes: 15,
+        account_profile: contactscraft_core::AccountProfile::All,
+        scoped_groups: Vec::new(),
+        account_email: Some("theron.dekok@gmail.com".to_owned()),
+        last_error: None,
+    };
+    let g2 = contactscraft_core::AccountConfig {
+        id: "google-b".to_owned(),
+        name: "Google (dtheo8282@gmail.com)".to_owned(),
+        provider: contactscraft_core::ProviderKind::Google,
+        enabled: true,
+        sync_direction: contactscraft_core::SyncDirection::TwoWay,
+        auto_sync_minutes: 15,
+        account_profile: contactscraft_core::AccountProfile::All,
+        scoped_groups: Vec::new(),
+        account_email: None,
+        last_error: None,
+    };
+    let mac = contactscraft_core::AccountConfig {
+        id: "macos-1".to_owned(),
+        name: "Local macOS Contacts".to_owned(),
+        provider: contactscraft_core::ProviderKind::MacOs,
+        enabled: true,
+        sync_direction: contactscraft_core::SyncDirection::TwoWay,
+        auto_sync_minutes: 15,
+        account_profile: contactscraft_core::AccountProfile::All,
+        scoped_groups: Vec::new(),
+        account_email: None,
+        last_error: None,
+    };
+    assert_eq!(
+        contactscraft_ui::short_source_badge_label(&g1, "Google"),
+        "theron.dekok"
+    );
+    assert_eq!(
+        contactscraft_ui::short_source_badge_label(&g2, "Google"),
+        "dtheo8282"
+    );
+    assert_eq!(
+        contactscraft_ui::short_source_badge_label(&mac, "macOS"),
+        "macOS"
+    );
+
+    let mut app = ContactsCraftApp::new(Engine::new());
+    app.ui_state_mut().inspector_width = 480.0;
+    let prefs = app.export_prefs();
+    assert_eq!(prefs.inspector_width, 480);
+    let mut restored = ContactsCraftApp::new(Engine::new());
+    restored.apply_prefs(&prefs);
+    assert!((restored.ui_state().inspector_width - 480.0).abs() < f32::EPSILON);
+}

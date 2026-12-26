@@ -42,8 +42,8 @@ pub use smart_filter::{
     contact_matches_filter, evaluate_smart_filter,
 };
 pub use snapshot::{
-    BackupEntry, BackupSettings, create_snapshot, filter_contacts_for_provider, list_snapshots,
-    load_snapshot_contacts,
+    BackupEntry, BackupSettings, create_snapshot, create_snapshot_dedup,
+    filter_contacts_for_provider, list_snapshots, load_snapshot_contacts,
 };
 pub use trash::{
     TrashedContactView, create_tombstone, list_trash, prune_expired_trash, purge_trash,

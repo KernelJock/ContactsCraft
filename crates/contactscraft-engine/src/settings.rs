@@ -3,6 +3,10 @@
 pub use craft_settings::{Location as SettingsLocation, SettingsStore};
 use serde::{Deserialize, Serialize};
 
+const fn default_inspector_width() -> u32 {
+    360
+}
+
 /// Persisted display and backup preferences for ContactsCraft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,6 +18,8 @@ pub struct AppPrefs {
     pub auto_sync_minutes: u32,
     pub retention_count: usize,
     pub auto_backup_before_sync: bool,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: u32,
 }
 
 impl Default for AppPrefs {
@@ -32,6 +38,7 @@ impl Default for AppPrefs {
             auto_sync_minutes: 15,
             retention_count: 30,
             auto_backup_before_sync: true,
+            inspector_width: default_inspector_width(),
         }
     }
 }
