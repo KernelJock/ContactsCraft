@@ -129,10 +129,20 @@ cargo run --bin contactscraft-cli -- --help
 
 All integration tests (`tests/it/main.rs` per crate) use 100% synthetic contact fixtures and isolated temporary directories.
 
-### Packaging Standalone macOS Builds
+### Packaging & Signing macOS Builds
+
+For local development (signs with an installed Developer ID / Apple Development identity if available, or ad-hoc `-`):
 
 ```bash
 ./scripts/package-macos.sh
 ```
 
-This compiles the release binary, assembles `dist/macos/ContactsCraft.app`, strips Finder extended attributes, signs the bundle (using `CODESIGN_IDENTITY` / Developer ID if available, or ad-hoc `-`), and verifies the signature.
+For signed and Apple-notarized release artifacts (enforced by `.github/workflows/release.yml` on `v*` tags):
+
+```bash
+./packaging/macos/package.sh --require-developer-id 0.2.1
+./packaging/macos/dmg.sh --require-notarized 0.2.1
+./packaging/macos/verify.sh --require-notarized 0.2.1
+```
+
+On tagged release builds, CI **fails fast** if any of the 6 required Apple secrets (`MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `APPLE_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`) are missing, signs inside-out with Hardened Runtime + timestamps + `packaging/macos/entitlements.plist`, notarizes and staples **both** `ContactsCraft.app` and the `.dmg`, and runs strict `codesign`, `stapler validate`, and `spctl` checks before uploading release assets.

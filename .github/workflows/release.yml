@@ -1,0 +1,227 @@
+name: Release
+
+# Signed, Apple-notarized macOS .dmg + Windows .zip + Linux .tar.gz release builds.
+# On v* tags, macOS Developer ID signing and Apple notarization are strictly mandatory:
+# missing secrets or verification failures fail fast and never publish an ad-hoc artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      allow_unsigned:
+        description: "Allow ad-hoc macOS build on manual workflow_dispatch (ignored on v* tags)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-macos:
+    runs-on: macos-latest
+    env:
+      IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+      ALLOW_UNSIGNED: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned == true && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate packaging scripts
+        run: |
+          bash -n packaging/macos/package.sh packaging/macos/dmg.sh packaging/macos/verify.sh scripts/package-macos.sh
+
+      - name: Fail fast if required Apple signing/notarization secrets are missing
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          REQUIRE_SIGNING="1"
+          if [[ "${IS_TAG_RELEASE}" != "1" && "${ALLOW_UNSIGNED}" == "1" ]]; then
+            REQUIRE_SIGNING="0"
+          fi
+          echo "REQUIRE_RELEASE_SIGNING=${REQUIRE_SIGNING}" >> "${GITHUB_ENV}"
+
+          if [[ "${REQUIRE_SIGNING}" == "1" ]]; then
+            missing=()
+            [[ -z "${MACOS_CERT_P12}" ]] && missing+=("MACOS_CERT_P12")
+            [[ -z "${MACOS_CERT_PASSWORD}" ]] && missing+=("MACOS_CERT_PASSWORD")
+            [[ -z "${APPLE_SIGN_IDENTITY}" ]] && missing+=("APPLE_SIGN_IDENTITY")
+            [[ -z "${APPLE_ID}" ]] && missing+=("APPLE_ID")
+            [[ -z "${APPLE_APP_SPECIFIC_PASSWORD}" ]] && missing+=("APPLE_APP_SPECIFIC_PASSWORD")
+            [[ -z "${APPLE_TEAM_ID}" ]] && missing+=("APPLE_TEAM_ID")
+            if [[ ${#missing[@]} -gt 0 ]]; then
+              echo "::error::Missing required macOS release signing/notarization secrets: ${missing[*]}"
+              exit 1
+            fi
+            if [[ "${APPLE_SIGN_IDENTITY}" == "-" || "${APPLE_SIGN_IDENTITY}" != "Developer ID Application:"* ]]; then
+              echo "::error::APPLE_SIGN_IDENTITY must be a 'Developer ID Application: ...' identity."
+              exit 1
+            fi
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Import Apple Developer ID certificate into temporary keychain
+        if: env.REQUIRE_RELEASE_SIGNING == '1'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_PATH="${RUNNER_TEMP}/dev_id.p12"
+
+          echo "${MACOS_CERT_P12}" | base64 --decode > "${CERT_PATH}"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${MACOS_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain
+          security default-keychain -d user -s "${KEYCHAIN_PATH}"
+          rm -f "${CERT_PATH}"
+
+          security find-identity -v -p codesigning "${KEYCHAIN_PATH}"
+          echo "BUILD_KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
+
+      - name: Build, sign, notarize, staple, and verify macOS .dmg
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          MICROSOFT_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+        run: |
+          VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ "${REQUIRE_RELEASE_SIGNING}" == "1" ]]; then
+            ./packaging/macos/package.sh --require-developer-id "${VER}"
+            ./packaging/macos/dmg.sh --require-notarized "${VER}"
+            ./packaging/macos/verify.sh --require-notarized "${VER}"
+          else
+            ./packaging/macos/package.sh "${VER}"
+            ./packaging/macos/dmg.sh "${VER}"
+            ./packaging/macos/verify.sh "${VER}"
+          fi
+
+      - name: Clean up temporary macOS keychain
+        if: always()
+        run: |
+          if [[ -n "${BUILD_KEYCHAIN_PATH:-}" && -f "${BUILD_KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${BUILD_KEYCHAIN_PATH}" || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ContactsCraft-macos-dmg
+          path: dist/macos/ContactsCraft-*-macos.dmg
+          if-no-files-found: error
+
+  package-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build & bundle Windows zip
+        shell: pwsh
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          MICROSOFT_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+        run: |
+          $ver = if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $env:GITHUB_REF_NAME.TrimStart('v')
+          } else {
+            (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          }
+          cargo build --release --bin contactscraft --bin contactscraft-cli
+          $stage = "dist/windows/ContactsCraft-$ver"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/contactscraft.exe "$stage/ContactsCraft.exe"
+          Copy-Item target/release/contactscraft-cli.exe "$stage/contactscraft-cli.exe"
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, NOTICE $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/windows/ContactsCraft-$ver-windows.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ContactsCraft-windows-zip
+          path: dist/windows/ContactsCraft-*-windows.zip
+          if-no-files-found: error
+
+  package-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libgtk-3-dev libayatana-appindicator3-dev libxdo-dev \
+            libdbus-1-dev pkg-config
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build & bundle Linux tarball
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          MICROSOFT_CLIENT_ID: ${{ secrets.M365_CLIENT_ID }}
+        run: |
+          VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          cargo build --release --bin contactscraft --bin contactscraft-cli
+          STAGE="dist/linux/ContactsCraft-${VER}"
+          mkdir -p "${STAGE}"
+          cp target/release/contactscraft target/release/contactscraft-cli LICENSE-MIT LICENSE-APACHE NOTICE "${STAGE}/"
+          tar -C dist/linux -czf "dist/linux/ContactsCraft-${VER}-linux.tar.gz" "ContactsCraft-${VER}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ContactsCraft-linux-tarball
+          path: dist/linux/ContactsCraft-*-linux.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package-macos, package-windows, package-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "${TAG_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "ContactsCraft ${TAG_NAME}" \
+            --generate-notes \
+            release-artifacts/ContactsCraft-macos-dmg/* \
+            release-artifacts/ContactsCraft-windows-zip/* \
+            release-artifacts/ContactsCraft-linux-tarball/* || \
+          gh release upload "${TAG_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber \
+            release-artifacts/ContactsCraft-macos-dmg/* \
+            release-artifacts/ContactsCraft-windows-zip/* \
+            release-artifacts/ContactsCraft-linux-tarball/*
