@@ -4,6 +4,8 @@
 
 pub mod carddav;
 pub mod csv_codec;
+pub mod ics;
+pub mod printable;
 pub mod signature;
 pub mod types;
 pub mod vcard;
@@ -13,10 +15,12 @@ pub use carddav::{
     parse_carddav_multistatus, parse_carddav_multistatus_full,
 };
 pub use csv_codec::{CSV_TEMPLATE_HEADERS, parse_csv, write_contacts_csv};
+pub use ics::write_birthdays_anniversaries_ics;
+pub use printable::{write_mailing_labels_html, write_printable_contact_list_html};
 pub use signature::{ParsedSignature, parse_signature};
 pub use types::{
-    ParsedAddress, ParsedContact, ParsedEmail, ParsedGroupVcard, ParsedPhone, ParsedPhoto,
-    ParsedVcardEntry, VcardError, VcardVersion,
+    ParsedAddress, ParsedContact, ParsedCustomField, ParsedEmail, ParsedGroupVcard, ParsedPhone,
+    ParsedPhoto, ParsedRelation, ParsedUrl, ParsedVcardEntry, VcardError, VcardVersion,
 };
 pub use vcard::{
     embed_vcard_photo, escape_vcard_text, extract_vcard_photo, is_group_vcard,

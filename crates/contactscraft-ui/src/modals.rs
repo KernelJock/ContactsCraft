@@ -2,12 +2,12 @@
 //! Command Palette, Create Group, Smart Filter Editor, and Add Sync Source.
 
 use contactscraft_core::{
-    AccountConfig, AccountProfile, CanonicalContact, ContactProfile, GroupProviderKind,
-    HygieneIssueType, MASS_DELETE_THRESHOLD, MatchMode, MergeFieldOverrides, ProviderKind,
-    SmartFilter, SmartFilterField, SmartFilterOperator, SmartFilterRule, SyncDirection,
-    contact_display_name,
+    AccountConfig, AccountProfile, BackupProvider, BackupReason, CanonicalContact, ContactProfile,
+    GroupProviderKind, HygieneIssueType, MASS_DELETE_THRESHOLD, MatchMode, MergeFieldOverrides,
+    ProviderKind, SmartFilter, SmartFilterField, SmartFilterOperator, SmartFilterRule,
+    SyncDirection, contact_display_name,
 };
-use contactscraft_engine::{Command, ProviderCredentials};
+use contactscraft_engine::{Command, ConflictResolution, ProviderCredentials, SyncConflict};
 use egui::{Align2, ComboBox, Context, RichText, ScrollArea, TextEdit, Ui, Window};
 use uuid::Uuid;
 
@@ -56,7 +56,7 @@ pub fn render_modals(
         ActiveModal::BulkEdit => render_bulk_edit_modal(ctx, state, catalog, palette, &mut out),
         ActiveModal::CreateGroup => render_create_group_modal(ctx, state, catalog, &mut out),
         ActiveModal::SmartFilterEditor => {
-            render_smart_filter_modal(ctx, state, catalog, &mut out);
+            render_smart_filter_modal(ctx, state, catalog, palette, &mut out);
         }
         ActiveModal::CommandPalette => {
             render_command_palette(ctx, state, catalog, palette, &mut out);
@@ -72,6 +72,15 @@ pub fn render_modals(
             render_linkedin_import_modal(ctx, catalog, palette, &mut out);
         }
         ActiveModal::Help => render_help_modal(ctx, state, catalog, palette, &mut out),
+        ActiveModal::ConflictResolution(selected_id) => {
+            render_conflict_resolution_modal(ctx, state, selected_id.as_deref(), palette, &mut out);
+        }
+        ActiveModal::FirstRunWizard => {
+            render_first_run_wizard_modal(ctx, state, palette, &mut out);
+        }
+        ActiveModal::QrCode(contact_id) => {
+            render_qr_code_modal(ctx, state, contact_id, palette, &mut out);
+        }
     }
     if scrim_clicked && !matches!(state.active_modal, ActiveModal::Confirm(_)) {
         state.account_draft.clear_secrets();
@@ -966,6 +975,12 @@ fn smart_filter_field_label(field: SmartFilterField) -> &'static str {
         SmartFilterField::Name => "Name",
         SmartFilterField::Title => "Job Title",
         SmartFilterField::Birthday => "Birthday",
+        SmartFilterField::Anniversary => "Anniversary",
+        SmartFilterField::Nickname => "Nickname",
+        SmartFilterField::Pronouns => "Pronouns",
+        SmartFilterField::Website => "Website / URL",
+        SmartFilterField::Relation => "Relationship",
+        SmartFilterField::CustomField => "Custom Field",
         SmartFilterField::Updated => "Last Updated",
         SmartFilterField::Pinned => "Pinned",
     }
@@ -996,6 +1011,12 @@ const ALL_SMART_FIELDS: &[SmartFilterField] = &[
     SmartFilterField::Address,
     SmartFilterField::Notes,
     SmartFilterField::Birthday,
+    SmartFilterField::Anniversary,
+    SmartFilterField::Nickname,
+    SmartFilterField::Pronouns,
+    SmartFilterField::Website,
+    SmartFilterField::Relation,
+    SmartFilterField::CustomField,
     SmartFilterField::Updated,
     SmartFilterField::Pinned,
 ];
@@ -1190,6 +1211,45 @@ fn render_bulk_edit_modal(
                             );
                         });
                     });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Normalize Phones")
+                                .font(semibold_font(12.0))
+                                .color(palette.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let selected_label = state
+                                .bulk_draft
+                                .normalize_phones_country
+                                .as_deref()
+                                .unwrap_or("Keep");
+                            ComboBox::from_id_salt("bulk_phone_country")
+                                .selected_text(selected_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut state.bulk_draft.normalize_phones_country,
+                                        None,
+                                        "Keep",
+                                    );
+                                    for (code, label) in [
+                                        ("US", "US / CA (+1)"),
+                                        ("GB", "UK (+44)"),
+                                        ("AU", "Australia (+61)"),
+                                        ("DE", "Germany (+49)"),
+                                        ("FR", "France (+33)"),
+                                        ("IN", "India (+91)"),
+                                        ("NL", "Netherlands (+31)"),
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut state.bulk_draft.normalize_phones_country,
+                                            Some(code.to_owned()),
+                                            label,
+                                        );
+                                    }
+                                });
+                        });
+                    });
                 });
 
                 // Groups (+ Add / - Remove pills)
@@ -1312,6 +1372,10 @@ fn render_bulk_edit_modal(
                                 .copied()
                                 .collect(),
                             clear_notes: state.bulk_draft.clear_notes,
+                            normalize_phones_country: state
+                                .bulk_draft
+                                .normalize_phones_country
+                                .clone(),
                         });
                         state.bulk_draft = BulkEditDraft::default();
                         state.selected_ids.clear();
@@ -1379,13 +1443,56 @@ fn render_smart_filter_modal(
     ctx: &Context,
     state: &mut UiState,
     catalog: &Catalog,
+    palette: &ThemePalette,
     out: &mut ModalOutput,
 ) {
     let mut open = true;
-    modal_window(catalog.tr("+ New Filter"), 520.0)
+    modal_window(catalog.tr("+ New Filter"), 540.0)
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.label("Filter Name");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Quick presets:")
+                        .small()
+                        .color(palette.text_muted),
+                );
+                if ui.small_button("Google, not iCloud").clicked() {
+                    state.smart_filter_draft.name = "Google Only (Missing in iCloud)".to_owned();
+                    state.smart_filter_draft.match_mode = MatchMode::All;
+                    state.smart_filter_draft.rules = vec![
+                        SmartFilterRule {
+                            field: SmartFilterField::Provider,
+                            operator: SmartFilterOperator::Is,
+                            value: "google".to_owned(),
+                        },
+                        SmartFilterRule {
+                            field: SmartFilterField::Provider,
+                            operator: SmartFilterOperator::IsNot,
+                            value: "icloud".to_owned(),
+                        },
+                    ];
+                }
+                if ui.small_button("Has Birthday").clicked() {
+                    state.smart_filter_draft.name = "Birthdays".to_owned();
+                    state.smart_filter_draft.match_mode = MatchMode::All;
+                    state.smart_filter_draft.rules = vec![SmartFilterRule {
+                        field: SmartFilterField::Birthday,
+                        operator: SmartFilterOperator::IsNotEmpty,
+                        value: String::new(),
+                    }];
+                }
+                if ui.small_button("Missing Email").clicked() {
+                    state.smart_filter_draft.name = "Missing Email".to_owned();
+                    state.smart_filter_draft.match_mode = MatchMode::All;
+                    state.smart_filter_draft.rules = vec![SmartFilterRule {
+                        field: SmartFilterField::Email,
+                        operator: SmartFilterOperator::IsEmpty,
+                        value: String::new(),
+                    }];
+                }
+            });
+            ui.add_space(6.0);
+            ui.label("Smart Group Name");
             ui.text_edit_singleline(&mut state.smart_filter_draft.name);
             ui.horizontal(|ui| {
                 ui.label("Match");
@@ -3395,4 +3502,634 @@ fn render_help_about_tab(
         ctx.copy_text(diag);
         state.diagnostics_copied = true;
     }
+}
+
+fn conflict_field_rows(
+    local: &CanonicalContact,
+    remote: &CanonicalContact,
+) -> Vec<(&'static str, &'static str, String, String)> {
+    let fmt_emails = |c: &CanonicalContact| {
+        c.emails
+            .iter()
+            .map(|e| e.email.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let fmt_phones = |c: &CanonicalContact| {
+        c.phones
+            .iter()
+            .map(|p| p.number.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let fmt_addrs = |c: &CanonicalContact| {
+        c.addresses
+            .iter()
+            .map(|a| {
+                [
+                    a.street.as_deref().unwrap_or(""),
+                    a.city.as_deref().unwrap_or(""),
+                    a.country.as_deref().unwrap_or(""),
+                ]
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    let candidates = [
+        (
+            "first_name",
+            "First Name",
+            local.first_name.clone(),
+            remote.first_name.clone(),
+        ),
+        (
+            "last_name",
+            "Last Name",
+            local.last_name.clone(),
+            remote.last_name.clone(),
+        ),
+        (
+            "company",
+            "Company",
+            local.company.clone().unwrap_or_default(),
+            remote.company.clone().unwrap_or_default(),
+        ),
+        (
+            "title",
+            "Job Title",
+            local.title.clone().unwrap_or_default(),
+            remote.title.clone().unwrap_or_default(),
+        ),
+        ("emails", "Emails", fmt_emails(local), fmt_emails(remote)),
+        ("phones", "Phones", fmt_phones(local), fmt_phones(remote)),
+        (
+            "addresses",
+            "Addresses",
+            fmt_addrs(local),
+            fmt_addrs(remote),
+        ),
+        (
+            "birthday",
+            "Birthday",
+            local.birthday.clone().unwrap_or_default(),
+            remote.birthday.clone().unwrap_or_default(),
+        ),
+        (
+            "notes",
+            "Notes",
+            local.notes.clone().unwrap_or_default(),
+            remote.notes.clone().unwrap_or_default(),
+        ),
+    ];
+    candidates
+        .into_iter()
+        .filter(|(_, _, l, r)| l.trim() != r.trim())
+        .collect()
+}
+
+fn build_field_by_field_contact(
+    conflict: &SyncConflict,
+    picks: &std::collections::BTreeMap<String, bool>,
+) -> CanonicalContact {
+    let mut merged = (*conflict.local_snapshot).clone();
+    let r = &conflict.remote_snapshot;
+    let pick_remote = |k: &str| picks.get(k).copied().unwrap_or(false);
+    if pick_remote("first_name") {
+        merged.first_name = r.first_name.clone();
+    }
+    if pick_remote("last_name") {
+        merged.last_name = r.last_name.clone();
+    }
+    if pick_remote("company") {
+        merged.company = r.company.clone();
+    }
+    if pick_remote("title") {
+        merged.title = r.title.clone();
+    }
+    if pick_remote("emails") {
+        merged.emails = r.emails.clone();
+    }
+    if pick_remote("phones") {
+        merged.phones = r.phones.clone();
+    }
+    if pick_remote("addresses") {
+        merged.addresses = r.addresses.clone();
+    }
+    if pick_remote("birthday") {
+        merged.birthday = r.birthday.clone();
+    }
+    if pick_remote("notes") {
+        merged.notes = r.notes.clone();
+    }
+    merged
+}
+
+fn render_conflict_resolution_modal(
+    ctx: &Context,
+    state: &mut UiState,
+    selected_id: Option<&str>,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    Window::new("Resolve Sync Conflicts")
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([720.0, 520.0])
+        .frame(card_frame(palette))
+        .show(ctx, |ui| {
+            if state.conflicts.is_empty() {
+                ui.label(
+                    RichText::new("All sync conflicts are resolved.")
+                        .font(semibold_font(14.0))
+                        .color(palette.good),
+                );
+                ui.add_space(10.0);
+                if primary_button(ui, "Close", palette).clicked() {
+                    out.close = true;
+                }
+                return;
+            }
+            let active_idx = selected_id
+                .and_then(|id| state.conflicts.iter().position(|c| c.id == id))
+                .unwrap_or(0);
+            let conflict = state.conflicts[active_idx].clone();
+            let display_name = contact_display_name(&conflict.local_snapshot);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{display_name} — {}",
+                        conflict.account_name
+                    ))
+                    .font(semibold_font(14.5))
+                    .color(palette.text),
+                );
+                pill_badge(
+                    ui,
+                    &format!("{} pending", state.conflicts.len()),
+                    palette.bad,
+                    palette.bad_soft,
+                    palette.border,
+                );
+            });
+            ui.label(
+                RichText::new(format!(
+                    "Detected {} · Choose Local, Remote, or pick field-by-field below.",
+                    conflict.detected_at.format("%Y-%m-%d %H:%M UTC")
+                ))
+                .small()
+                .color(palette.text_muted),
+            );
+            if state.conflicts.len() > 1 {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, c) in state.conflicts.iter().enumerate() {
+                        let label = contact_display_name(&c.local_snapshot);
+                        if craft_tab_button(ui, &label, idx == active_idx, palette).clicked() {
+                            state.conflict_field_picks.clear();
+                            out.open_modal = Some(ActiveModal::ConflictResolution(Some(c.id.clone())));
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            let rows = conflict_field_rows(&conflict.local_snapshot, &conflict.remote_snapshot);
+            ScrollArea::vertical()
+                .max_height(330.0)
+                .show(ui, |ui| {
+                    if rows.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "Field values match; only the remote ETag/version changed. Choose Keep Local to push or Keep Remote to accept the remote baseline.",
+                            )
+                            .color(palette.text_muted),
+                        );
+                    }
+                    for (key, label, local_val, remote_val) in &rows {
+                        let use_remote = state
+                            .conflict_field_picks
+                            .get(*key)
+                            .copied()
+                            .unwrap_or(false);
+                        subtle_card_frame(palette).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(*label)
+                                    .font(semibold_font(11.5))
+                                    .color(palette.text_muted),
+                            );
+                            ui.add_space(4.0);
+                            ui.columns(2, |cols| {
+                                let l_text = if local_val.trim().is_empty() {
+                                    "(empty)"
+                                } else {
+                                    local_val.as_str()
+                                };
+                                if cols[0]
+                                    .selectable_label(!use_remote, format!("Local: {l_text}"))
+                                    .clicked()
+                                {
+                                    state.conflict_field_picks.insert((*key).to_owned(), false);
+                                }
+                                let r_text = if remote_val.trim().is_empty() {
+                                    "(empty)"
+                                } else {
+                                    remote_val.as_str()
+                                };
+                                if cols[1]
+                                    .selectable_label(use_remote, format!("Remote: {r_text}"))
+                                    .clicked()
+                                {
+                                    state.conflict_field_picks.insert((*key).to_owned(), true);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Keep All Local").clicked() {
+                    out.commands.push(Command::ResolveConflict {
+                        conflict_id: conflict.id.clone(),
+                        resolution: ConflictResolution::KeepLocal,
+                    });
+                    state.conflict_field_picks.clear();
+                    if state.conflicts.len() <= 1 {
+                        out.close = true;
+                    }
+                }
+                if ui.button("Keep All Remote").clicked() {
+                    out.commands.push(Command::ResolveConflict {
+                        conflict_id: conflict.id.clone(),
+                        resolution: ConflictResolution::KeepRemote,
+                    });
+                    state.conflict_field_picks.clear();
+                    if state.conflicts.len() <= 1 {
+                        out.close = true;
+                    }
+                }
+                if !rows.is_empty()
+                    && primary_button(ui, "Apply Selected Fields", palette).clicked()
+                {
+                    let custom =
+                        build_field_by_field_contact(&conflict, &state.conflict_field_picks);
+                    out.commands.push(Command::ResolveConflict {
+                        conflict_id: conflict.id.clone(),
+                        resolution: ConflictResolution::Custom {
+                            contact: Box::new(custom),
+                        },
+                    });
+                    state.conflict_field_picks.clear();
+                    if state.conflicts.len() <= 1 {
+                        out.close = true;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        out.close = true;
+                    }
+                });
+            });
+        });
+}
+
+fn render_first_run_wizard_modal(
+    ctx: &Context,
+    state: &mut UiState,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    Window::new("Welcome to ContactsCraft — First-Run Safety Setup")
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([640.0, 440.0])
+        .frame(card_frame(palette))
+        .show(ctx, |ui| {
+            let step = state.wizard_step.min(2);
+            ui.horizontal(|ui| {
+                for (idx, title) in [
+                    (0u8, "1. Connect Account"),
+                    (1u8, "2. Backup & Safe Pull"),
+                    (2u8, "3. Choose Sync Mode"),
+                ] {
+                    if craft_tab_button(ui, title, step == idx, palette).clicked() {
+                        state.wizard_step = idx;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            match step {
+                0 => render_wizard_step_connect(ui, state, palette, out),
+                1 => render_wizard_step_backup_pull(ui, state, palette, out),
+                _ => render_wizard_step_sync_mode(ui, state, palette, out),
+            }
+        });
+}
+
+fn render_wizard_step_connect(
+    ui: &mut Ui,
+    state: &mut UiState,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    ui.label(
+        RichText::new("Start safely in Download-Only mode")
+            .font(semibold_font(15.0))
+            .color(palette.text),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "ContactsCraft runs 100% locally with zero cloud relays. Credentials stay in your OS Keychain, and new accounts default to Download Only so nothing in your cloud address books changes until you review them.",
+        )
+        .color(palette.text_muted),
+    );
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        for (provider, label) in [
+            (ProviderKind::Google, "Connect Google"),
+            (ProviderKind::ICloud, "Connect Apple iCloud"),
+            (ProviderKind::M365, "Connect Microsoft 365"),
+            (ProviderKind::MacOs, "Connect Local macOS"),
+        ] {
+            if ui.button(label).clicked() {
+                state.account_draft.set_provider(provider);
+                state.account_draft.sync_direction = SyncDirection::PullOnly;
+                out.open_modal = Some(ActiveModal::AddAccount);
+            }
+        }
+    });
+    ui.add_space(12.0);
+    if !state.accounts.is_empty() {
+        subtle_card_frame(palette).show(ui, |ui| {
+            ui.label(
+                RichText::new(format!("Connected ({})", state.accounts.len()))
+                    .font(semibold_font(12.0))
+                    .color(palette.good),
+            );
+            for acc in &state.accounts {
+                ui.label(
+                    RichText::new(format!("• {} ({:?})", acc.name, acc.sync_direction))
+                        .small()
+                        .color(palette.text),
+                );
+            }
+        });
+    }
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button("Skip Setup").clicked() {
+            state.onboarding_completed = true;
+            out.close = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_button(ui, "Next: Backup & Pull →", palette).clicked() {
+                state.wizard_step = 1;
+            }
+        });
+    });
+}
+
+fn render_wizard_step_backup_pull(
+    ui: &mut Ui,
+    state: &mut UiState,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    ui.label(
+        RichText::new("Take an initial .vcf snapshot & preview your contacts")
+            .font(semibold_font(15.0))
+            .color(palette.text),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "Pulling in Download-Only mode saves a local .vcf backup and lets you inspect discovered contacts and duplicates before pushing any changes.",
+        )
+        .color(palette.text_muted),
+    );
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        let can_pull = !state.accounts.is_empty() && !state.sync_running;
+        ui.add_enabled_ui(can_pull, |ui| {
+            if primary_button(ui, "Backup & Pull Now", palette).clicked() {
+                out.commands.push(Command::CreateBackup {
+                    provider: BackupProvider::Unified,
+                    reason: BackupReason::Manual,
+                });
+                out.host_actions.push(HostAction::TriggerSync {
+                    provider: None,
+                    force: false,
+                });
+                state.wizard_initial_pull_done = true;
+            }
+        });
+        if state.sync_running {
+            ui.label(RichText::new("Syncing contacts...").color(palette.accent_text));
+        }
+    });
+    ui.add_space(12.0);
+    subtle_card_frame(palette).show(ui, |ui| {
+        ui.columns(3, |cols| {
+            cols[0].label(
+                RichText::new(format!("{} Contacts", state.contacts.len()))
+                    .font(semibold_font(14.0))
+                    .color(palette.text),
+            );
+            cols[1].label(
+                RichText::new(format!("{} Groups", state.groups.len()))
+                    .font(semibold_font(14.0))
+                    .color(palette.text),
+            );
+            cols[2].label(
+                RichText::new(format!("{} Duplicates", state.duplicates.len()))
+                    .font(semibold_font(14.0))
+                    .color(palette.text),
+            );
+        });
+    });
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button("← Back").clicked() {
+            state.wizard_step = 0;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_button(ui, "Next: Choose Sync Mode →", palette).clicked() {
+                state.wizard_step = 2;
+            }
+        });
+    });
+}
+
+fn render_wizard_step_sync_mode(
+    ui: &mut Ui,
+    state: &mut UiState,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    ui.label(
+        RichText::new("Choose when to enable Two-Way Sync")
+            .font(semibold_font(15.0))
+            .color(palette.text),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "You can keep any account in Download Only as long as you like, or opt into Two-Way Sync below once you're happy with your local contacts.",
+        )
+        .color(palette.text_muted),
+    );
+    ui.add_space(10.0);
+    ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+        if state.accounts.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No accounts connected yet. You can add one anytime from Sync Sources.",
+                )
+                .color(palette.text_muted),
+            );
+        }
+        for acc in &state.accounts {
+            subtle_card_frame(palette).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&acc.name)
+                            .font(semibold_font(12.5))
+                            .color(palette.text),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let is_two_way = acc.sync_direction == SyncDirection::TwoWay;
+                        if ui.selectable_label(is_two_way, "Two-Way Sync").clicked() && !is_two_way
+                        {
+                            let mut updated = acc.clone();
+                            updated.sync_direction = SyncDirection::TwoWay;
+                            out.commands
+                                .push(Command::UpdateAccount { account: updated });
+                        }
+                        if ui.selectable_label(!is_two_way, "Download Only").clicked() && is_two_way
+                        {
+                            let mut updated = acc.clone();
+                            updated.sync_direction = SyncDirection::PullOnly;
+                            out.commands
+                                .push(Command::UpdateAccount { account: updated });
+                        }
+                    });
+                });
+            });
+            ui.add_space(4.0);
+        }
+    });
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button("← Back").clicked() {
+            state.wizard_step = 1;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if primary_button(ui, "Finish Setup", palette).clicked() {
+                state.onboarding_completed = true;
+                out.close = true;
+            }
+        });
+    });
+}
+
+fn render_qr_code_modal(
+    ctx: &Context,
+    state: &UiState,
+    contact_id: Uuid,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    let Some(contact) = state.contacts.iter().find(|c| c.id == contact_id) else {
+        out.close = true;
+        return;
+    };
+    let name = contact_display_name(contact);
+    let vcard = contactscraft_engine::contact_qr_vcard(contact);
+
+    Window::new(format!("vCard QR Code — {name}"))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([360.0, 420.0])
+        .frame(card_frame(palette))
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("Scan with your phone camera to add this contact directly.")
+                        .small()
+                        .color(palette.text_muted),
+                );
+                ui.add_space(10.0);
+                match qrcode::QrCode::new(vcard.as_bytes()) {
+                    Ok(code) => {
+                        let modules = code.width();
+                        let quiet = 4usize;
+                        let total = modules + quiet * 2;
+                        let side_px = 260.0f32;
+                        let cell = side_px / (total as f32);
+                        let (rect, _resp) = ui.allocate_exact_size(
+                            egui::vec2(side_px, side_px),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::CornerRadius::same(8),
+                            egui::Color32::WHITE,
+                        );
+                        let colors = code.to_colors();
+                        for y in 0..modules {
+                            for x in 0..modules {
+                                if colors[y * modules + x] == qrcode::Color::Dark {
+                                    let min = egui::pos2(
+                                        rect.min.x + ((x + quiet) as f32) * cell,
+                                        rect.min.y + ((y + quiet) as f32) * cell,
+                                    );
+                                    let max = egui::pos2(min.x + cell + 0.35, min.y + cell + 0.35);
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_max(min, max),
+                                        0.0,
+                                        egui::Color32::BLACK,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        ui.label(
+                            RichText::new(format!(
+                                "Contact vCard is too large for a single QR code ({err}). Use Copy vCard instead."
+                            ))
+                            .color(palette.bad),
+                        );
+                    }
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Copy vCard Text").clicked() {
+                        ctx.copy_text(vcard.clone());
+                    }
+                    if primary_button(ui, "Done", palette).clicked() {
+                        out.close = true;
+                    }
+                });
+            });
+        });
 }

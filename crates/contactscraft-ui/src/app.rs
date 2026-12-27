@@ -98,6 +98,7 @@ impl ContactsCraftApp {
         self.state.backup_retention_draft = self.state.backup_retention_count.to_string();
         self.state.auto_backup_before_sync = prefs.auto_backup_before_sync;
         self.state.inspector_width = (prefs.inspector_width as f32).clamp(320.0, 680.0);
+        self.state.onboarding_completed = prefs.onboarding_completed;
         let _ = self.engine.dispatch(Command::UpdateBackupSettings {
             retention_count: self.state.backup_retention_count,
             auto_backup_before_sync: self.state.auto_backup_before_sync,
@@ -133,6 +134,7 @@ impl ContactsCraftApp {
             retention_count: self.state.backup_retention_count,
             auto_backup_before_sync: self.state.auto_backup_before_sync,
             inspector_width: self.state.inspector_width.round().clamp(320.0, 680.0) as u32,
+            onboarding_completed: self.state.onboarding_completed,
             ..AppPrefs::default()
         }
     }
@@ -496,6 +498,23 @@ impl ContactsCraftApp {
         {
             self.state.activity = events;
         }
+        if let Ok(CommandOutput::Conflicts { conflicts }) =
+            self.engine.dispatch(Command::ListConflicts)
+        {
+            self.state.conflicts = conflicts;
+        }
+        if let Ok(CommandOutput::UndoStatus {
+            can_undo,
+            can_redo,
+            undo_label,
+            redo_label,
+        }) = self.engine.dispatch(Command::UndoStatus)
+        {
+            self.state.can_undo = can_undo;
+            self.state.can_redo = can_redo;
+            self.state.undo_label = undo_label;
+            self.state.redo_label = redo_label;
+        }
         if let NavSection::SmartFilter(ref id) = self.state.nav
             && let Ok(CommandOutput::FilterMatches { ids }) = self
                 .engine
@@ -547,6 +566,8 @@ impl ContactsCraftApp {
     fn handle_shortcuts(&mut self, ctx: &Context) {
         let wants_kb = ctx.egui_wants_keyboard_input();
         let mut cmd_k = false;
+        let mut cmd_z = false;
+        let mut cmd_redo = false;
         let mut esc = false;
         let mut slash = false;
         let mut key_n = false;
@@ -558,6 +579,9 @@ impl ContactsCraftApp {
 
         ctx.input(|i| {
             cmd_k = i.modifiers.command && i.key_pressed(Key::K);
+            cmd_z = i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z);
+            cmd_redo = (i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::Z))
+                || (i.modifiers.command && i.key_pressed(Key::Y));
             esc = i.key_pressed(Key::Escape);
             slash = i.key_pressed(Key::Slash);
             key_n = i.key_pressed(Key::N);
@@ -573,6 +597,18 @@ impl ContactsCraftApp {
 
         if cmd_k {
             self.open_modal(ActiveModal::CommandPalette);
+        } else if !wants_kb && cmd_redo && self.state.can_redo {
+            match self.dispatch(Command::Redo) {
+                Ok(CommandOutput::Redone { label }) => self.notify(format!("Redid: {label}")),
+                Ok(_) => {}
+                Err(err) => self.notify(err.to_string()),
+            }
+        } else if !wants_kb && cmd_z && self.state.can_undo {
+            match self.dispatch(Command::Undo) {
+                Ok(CommandOutput::Undone { label }) => self.notify(format!("Undid: {label}")),
+                Ok(_) => {}
+                Err(err) => self.notify(err.to_string()),
+            }
         } else if esc {
             if self.state.inline_edit.is_some() {
                 self.state.inline_edit = None;
@@ -713,6 +749,7 @@ impl ContactsCraftApp {
             self.open_modal(modal);
         }
         self.pending_host_actions.extend(header_out.host_actions);
+        self.run_command_list(header_out.commands);
 
         // Right Inspector drawer.
         if let Some(inspector_action) = render_inspector(
@@ -765,6 +802,32 @@ impl ContactsCraftApp {
                 InspectorAction::CopyText { label, value } => {
                     ctx.copy_text(value);
                     self.state.live_status = format!("Copied {label} to clipboard");
+                }
+                InspectorAction::OpenUrl(url) => {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+                InspectorAction::OpenQrCode(contact_id) => {
+                    self.open_modal(ActiveModal::QrCode(contact_id));
+                }
+                InspectorAction::ResyncContact {
+                    contact_id,
+                    account_id,
+                } => match self.dispatch(Command::ResyncContact {
+                    contact_id,
+                    account_id,
+                }) {
+                    Ok(CommandOutput::ContactQueuedForSync { account_ids, .. }) => {
+                        self.notify(format!(
+                            "Queued contact for re-sync on {} account(s)",
+                            account_ids.len()
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(err) => self.notify(err.to_string()),
+                },
+                InspectorAction::OpenConflict(conflict_id) => {
+                    self.state.conflict_field_picks.clear();
+                    self.open_modal(ActiveModal::ConflictResolution(Some(conflict_id)));
                 }
                 InspectorAction::OpenSmartFill => self.open_modal(ActiveModal::SmartFill),
                 InspectorAction::Close => {
@@ -866,6 +929,13 @@ impl ContactsCraftApp {
                     if let Some(tab) = out.open_help_tab {
                         self.state.help_tab = tab;
                         self.open_modal(ActiveModal::Help);
+                    }
+                    if let Some((label, value)) = out.copy_text {
+                        ctx.copy_text(value);
+                        self.notify(format!("Copied {label} to clipboard"));
+                    }
+                    if let Some(url) = out.open_url {
+                        ctx.open_url(egui::OpenUrl::new_tab(url));
                     }
                     self.pending_host_actions.extend(out.host_actions);
                     self.run_command_list(out.commands);

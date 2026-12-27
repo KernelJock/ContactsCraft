@@ -3000,3 +3000,217 @@ async fn photo_reencoding_echo_does_not_loop_but_real_remote_change_pulls()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn group_membership_edit_pushes_and_clears_pending_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Mutex;
+
+    type GroupPushLog = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+    struct GroupSyncSpy {
+        pushed_contacts: GroupPushLog,
+        pushed_group_members: GroupPushLog,
+    }
+
+    impl ProviderClient for GroupSyncSpy {
+        fn provider(&self) -> ProviderKind {
+            ProviderKind::Google
+        }
+
+        fn pull<'a>(
+            &'a self,
+            _creds: &'a ProviderCredentials,
+            _sync_token: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<PullResult, SyncError>> {
+            Box::pin(async { Ok(PullResult::default()) })
+        }
+
+        fn push<'a>(
+            &'a self,
+            _creds: &'a ProviderCredentials,
+            contact: &'a CanonicalContact,
+            existing_link: Option<&'a contactscraft_core::ProviderLink>,
+            _remote_snapshot: &'a [RemoteContactRecord],
+            group_names: &'a [String],
+        ) -> BoxFuture<'a, Result<PushResult, SyncError>> {
+            let rid = existing_link
+                .map(|l| l.remote_id.clone())
+                .unwrap_or_else(|| "people/c1".to_owned());
+            if let Ok(mut guard) = self.pushed_contacts.lock() {
+                guard.push((rid.clone(), group_names.to_vec()));
+            }
+            Box::pin(async move {
+                Ok(PushResult {
+                    remote_id: rid,
+                    etag: Some("etag-2".to_owned()),
+                    raw_vcard: None,
+                    conflict: false,
+                    synced_avatar_hash: contact.avatar_hash.clone(),
+                    skipped: false,
+                    skip_reason: None,
+                    metadata: BTreeMap::new(),
+                })
+            })
+        }
+
+        fn delete_contact<'a>(
+            &'a self,
+            _creds: &'a ProviderCredentials,
+            _remote_id: &'a str,
+        ) -> BoxFuture<'a, Result<bool, SyncError>> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn push_group<'a>(
+            &'a self,
+            _creds: &'a ProviderCredentials,
+            _group_id: &'a str,
+            name: &'a str,
+            existing_remote_id: Option<&'a str>,
+            member_remote_ids: &'a [String],
+        ) -> BoxFuture<'a, Result<Option<String>, SyncError>> {
+            let rid = existing_remote_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| "contactGroups/vip".to_owned());
+            if let Ok(mut guard) = self.pushed_group_members.lock() {
+                guard.push((name.to_owned(), member_remote_ids.to_vec()));
+            }
+            Box::pin(async move { Ok(Some(rid)) })
+        }
+    }
+
+    let now = Utc::now();
+    let group_id = Uuid::new_v4();
+    let mut contact = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Nadia".to_owned(),
+        last_name: "Kowalski".to_owned(),
+        groups: vec![group_id],
+        dirty_providers: vec!["google-1".to_owned()],
+        updated_at: Some(now),
+        ..CanonicalContact::default()
+    };
+    let unchanged_hash = contactscraft_core::compute_contact_hash(&contact);
+    let unchanged_content_hash = contactscraft_core::compute_contact_content_hash(&contact);
+    let mut link_meta = BTreeMap::new();
+    link_meta.insert("last_synced_remote_hash".to_owned(), unchanged_content_hash);
+    contact.links.insert(
+        "google-1".to_owned(),
+        contactscraft_core::ProviderLink {
+            provider: ProviderKind::Google,
+            remote_id: "people/c42".to_owned(),
+            etag: Some("etag-1".to_owned()),
+            last_synced_hash: Some(unchanged_hash),
+            last_synced_avatar_hash: None,
+            last_pushed_photo_hash: None,
+            last_pushed_at: Some(now - chrono::Duration::minutes(5)),
+            raw_vcard: None,
+            read_only: false,
+            read_only_reason: None,
+            metadata: link_meta,
+        },
+    );
+
+    let mut state = HubState {
+        accounts: vec![AccountConfig {
+            id: "google-1".to_owned(),
+            name: "Google".to_owned(),
+            provider: ProviderKind::Google,
+            enabled: true,
+            sync_direction: SyncDirection::TwoWay,
+            auto_sync_minutes: 15,
+            account_profile: AccountProfile::All,
+            scoped_groups: Vec::new(),
+            account_email: Some("nadia@example.com".to_owned()),
+            last_error: None,
+        }],
+        groups: vec![contactscraft_core::ContactGroup {
+            id: group_id,
+            name: "VIP".to_owned(),
+            origin: contactscraft_core::GroupOrigin::Sync,
+            provider: contactscraft_core::GroupProviderKind::Google,
+            remote_id: Some("contactGroups/vip".to_owned()),
+            remote_ids: BTreeMap::from([("google-1".to_owned(), "contactGroups/vip".to_owned())]),
+            members: vec![contact.id],
+        }],
+        contacts: vec![contact],
+        ..HubState::default()
+    };
+
+    // Before sync, the group-only edit shows as pending.
+    let pre_plan = contactscraft_core::compute_dry_run_plan(
+        &state.contacts,
+        &state.groups,
+        &state.deleted_contacts,
+        &state.deleted_groups,
+        &state.accounts,
+    );
+    assert_eq!(
+        pre_plan.total, 1,
+        "group edit should appear as pending before sync"
+    );
+
+    let pushed_contacts = Arc::new(Mutex::new(Vec::new()));
+    let pushed_group_members = Arc::new(Mutex::new(Vec::new()));
+    let mut connectors: HashMap<String, Arc<dyn ProviderClient>> = HashMap::new();
+    connectors.insert(
+        "google-1".to_owned(),
+        Arc::new(GroupSyncSpy {
+            pushed_contacts: Arc::clone(&pushed_contacts),
+            pushed_group_members: Arc::clone(&pushed_group_members),
+        }),
+    );
+    let mut creds = HashMap::new();
+    creds.insert("google-1".to_owned(), oauth_creds());
+
+    let report = HubSyncEngine::new()
+        .sync_with_connectors(
+            &mut state,
+            &connectors,
+            &creds,
+            SyncRunParams {
+                provider_filter: None,
+                force: false,
+                now,
+            },
+        )
+        .await?;
+
+    assert_eq!(
+        report.pushed, 1,
+        "dirty_providers must trigger Phase 3 push"
+    );
+    assert!(
+        state.contacts[0].dirty_providers.is_empty(),
+        "dirty_providers must be cleared after successful push"
+    );
+    assert_eq!(
+        pushed_contacts
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_slice(),
+        &[("people/c42".to_owned(), vec!["VIP".to_owned()])]
+    );
+    assert_eq!(
+        pushed_group_members
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_slice(),
+        &[("VIP".to_owned(), vec!["people/c42".to_owned()])]
+    );
+
+    // After sync, pending count must drop to 0.
+    let post_plan = contactscraft_core::compute_dry_run_plan(
+        &state.contacts,
+        &state.groups,
+        &state.deleted_contacts,
+        &state.deleted_groups,
+        &state.accounts,
+    );
+    assert_eq!(
+        post_plan.total, 0,
+        "contact must no longer remain pending after sync"
+    );
+    Ok(())
+}

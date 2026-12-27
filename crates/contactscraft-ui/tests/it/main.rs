@@ -594,6 +594,7 @@ fn end_to_end_workflows_and_all_screens_at_standard_and_narrow_sizes()
         add_group_ids: vec![gid],
         remove_group_ids: Vec::new(),
         clear_notes: false,
+        normalize_phones_country: None,
     })?;
     let updated = app
         .ui_state()
@@ -751,7 +752,7 @@ fn sources_column_filter_by_account_and_edit_credentials_prefills_m365_client_id
 }
 
 #[test]
-fn short_source_badge_label_and_inspector_width_prefs() {
+fn short_source_badge_label_and_inspector_width_prefs() -> Result<(), Box<dyn std::error::Error>> {
     let g1 = contactscraft_core::AccountConfig {
         id: "google-a".to_owned(),
         name: "Google (theron.dekok@gmail.com)".to_owned(),
@@ -803,9 +804,45 @@ fn short_source_badge_label_and_inspector_width_prefs() {
 
     let mut app = ContactsCraftApp::new(Engine::new());
     app.ui_state_mut().inspector_width = 480.0;
+    app.ui_state_mut().onboarding_completed = true;
     let prefs = app.export_prefs();
     assert_eq!(prefs.inspector_width, 480);
+    assert!(prefs.onboarding_completed);
     let mut restored = ContactsCraftApp::new(Engine::new());
     restored.apply_prefs(&prefs);
     assert!((restored.ui_state().inspector_width - 480.0).abs() < f32::EPSILON);
+    assert!(restored.ui_state().onboarding_completed);
+
+    // Verify First-Run Safety Wizard, Conflict Resolution, and QR Code modals render cleanly.
+    let qr_contact = seeded_app()?.ui_state().contacts[0].clone();
+    restored.dispatch(Command::CreateContact {
+        contact: Box::new(qr_contact.clone()),
+    })?;
+    let ctx = Context::default();
+    for modal in [
+        ActiveModal::FirstRunWizard,
+        ActiveModal::ConflictResolution(None),
+        ActiveModal::QrCode(qr_contact.id),
+        ActiveModal::SmartFilterEditor,
+    ] {
+        restored.ui_state_mut().active_modal = modal;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1240.0, 780.0))),
+            ..RawInput::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            restored.render(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    assert!(
+        contactscraft_ui::state::linkedin_search_url("Ada", "Lovelace", Some("Analytical Engines"))
+            .contains("Ada%20Lovelace%20Analytical%20Engines")
+    );
+    assert_eq!(
+        contactscraft_ui::state::tel_url("+1 (415) 555-0100"),
+        "tel:+14155550100"
+    );
+    Ok(())
 }

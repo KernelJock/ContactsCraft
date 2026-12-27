@@ -1,11 +1,12 @@
 //! Sleek top header bar matching V1: unified search + ⌘K, Exports, Imports, Sync pill, Settings popover, and primary + New CTA.
 
-use contactscraft_engine::ExportFormat;
+use contactscraft_engine::{Command, ExportFormat};
 use egui::{CornerRadius, Margin, Panel, RichText, Stroke, TextEdit, Ui, Vec2};
 
 use crate::i18n::Catalog;
 use crate::icons::{UiIcon, paint_search_icon, paint_spinner, paint_ui_icon_in_rect};
 use crate::state::{ActiveModal, ContactDraft, HostAction, SortColumn, SortDir, UiState};
+use crate::table::filtered_contacts;
 use crate::theme::{
     NameFormat, RowDensity, ThemeMode, ThemePalette, primary_button, semibold_font,
 };
@@ -13,6 +14,7 @@ use crate::theme::{
 /// Output emitted by the top header bar each frame.
 #[derive(Default)]
 pub struct HeaderOutput {
+    pub commands: Vec<Command>,
     pub host_actions: Vec<HostAction>,
     pub open_modal: Option<ActiveModal>,
     pub open_inspector: Option<ContactDraft>,
@@ -178,6 +180,29 @@ fn render_right_actions(
 
     render_sync_buttons(ui, state, compact_header, catalog, palette, out);
     render_data_menus(ui, state, compact_header, catalog, palette, out);
+
+    if state.can_undo || state.can_redo {
+        if ui
+            .add_enabled(state.can_redo, egui::Button::new("↪"))
+            .on_hover_text(state.redo_label.as_deref().map_or_else(
+                || "Redo (Cmd+Shift+Z)".to_owned(),
+                |l| format!("Redo: {l} (Cmd+Shift+Z)"),
+            ))
+            .clicked()
+        {
+            out.commands.push(Command::Redo);
+        }
+        if ui
+            .add_enabled(state.can_undo, egui::Button::new("↩"))
+            .on_hover_text(state.undo_label.as_deref().map_or_else(
+                || "Undo (Cmd+Z)".to_owned(),
+                |l| format!("Undo: {l} (Cmd+Z)"),
+            ))
+            .clicked()
+        {
+            out.commands.push(Command::Undo);
+        }
+    }
 
     if !state.duplicates.is_empty() {
         let label = if state.duplicates.len() == 1 {
@@ -511,19 +536,82 @@ fn render_data_menus(
         }
 
         ui.separator();
+        let visible_ids: Vec<uuid::Uuid> = filtered_contacts(state).iter().map(|c| c.id).collect();
+        let is_filtered = visible_ids.len() < state.contacts.len() && !visible_ids.is_empty();
+        if is_filtered {
+            ui.label(
+                RichText::new(format!("EXPORT CURRENT VIEW ({})", visible_ids.len()))
+                    .font(semibold_font(10.0))
+                    .color(palette.accent_text),
+            );
+            if ui.button("Filtered CSV (.csv)").clicked() {
+                out.host_actions.push(HostAction::PickExportFile {
+                    format: ExportFormat::Csv,
+                    contact_ids: Some(visible_ids.clone()),
+                });
+                ui.close();
+            }
+            if ui.button("Filtered vCard (.vcf)").clicked() {
+                out.host_actions.push(HostAction::PickExportFile {
+                    format: ExportFormat::Vcf,
+                    contact_ids: Some(visible_ids.clone()),
+                });
+                ui.close();
+            }
+            if ui.button("Filtered Printable List (.html)").clicked() {
+                out.host_actions.push(HostAction::PickExportFile {
+                    format: ExportFormat::PrintableListHtml,
+                    contact_ids: Some(visible_ids.clone()),
+                });
+                ui.close();
+            }
+            if ui.button("Filtered Mailing Labels (.html)").clicked() {
+                out.host_actions.push(HostAction::PickExportFile {
+                    format: ExportFormat::MailingLabelsHtml,
+                    contact_ids: Some(visible_ids),
+                });
+                ui.close();
+            }
+            ui.separator();
+        }
         ui.label(
             RichText::new(format!("EXPORT ALL {} CONTACTS", state.contacts.len()))
                 .font(semibold_font(10.0))
                 .color(palette.text_muted),
         );
         if ui.button("CSV spreadsheet (.csv)").clicked() {
-            out.host_actions
-                .push(HostAction::PickExportFile(ExportFormat::Csv));
+            out.host_actions.push(HostAction::PickExportFile {
+                format: ExportFormat::Csv,
+                contact_ids: None,
+            });
             ui.close();
         }
         if ui.button("vCard archive (.vcf)").clicked() {
-            out.host_actions
-                .push(HostAction::PickExportFile(ExportFormat::Vcf));
+            out.host_actions.push(HostAction::PickExportFile {
+                format: ExportFormat::Vcf,
+                contact_ids: None,
+            });
+            ui.close();
+        }
+        if ui.button("Birthdays & Anniversaries (.ics)").clicked() {
+            out.host_actions.push(HostAction::PickExportFile {
+                format: ExportFormat::IcsCalendar,
+                contact_ids: None,
+            });
+            ui.close();
+        }
+        if ui.button("Printable Contact List (.html)").clicked() {
+            out.host_actions.push(HostAction::PickExportFile {
+                format: ExportFormat::PrintableListHtml,
+                contact_ids: None,
+            });
+            ui.close();
+        }
+        if ui.button("Mailing Labels Sheet (.html)").clicked() {
+            out.host_actions.push(HostAction::PickExportFile {
+                format: ExportFormat::MailingLabelsHtml,
+                contact_ids: None,
+            });
             ui.close();
         }
     });

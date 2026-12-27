@@ -7,7 +7,7 @@ use contactscraft_core::{
     AddressEntry, CanonicalContact, EmailEntry, MatchMode, PhoneEntry, ProviderKind,
     SmartFilterField, SmartFilterOperator, SmartFilterRule,
 };
-use contactscraft_engine::Command;
+use contactscraft_engine::{Command, ExportFormat};
 use egui::{
     Color32, CornerRadius, CursorIcon, Margin, Panel, RichText, ScrollArea, Sense, Stroke,
     TextEdit, Ui, Vec2,
@@ -23,7 +23,8 @@ use crate::icons::{
 use crate::sidebar::contact_source_keys;
 use crate::state::{
     ActiveModal, ColumnFilterMode, ColumnId, ConfirmAction, ContactDraft, HelpTab, HostAction,
-    InlineEditState, NavSection, SortColumn, SortDir, UiState, format_contact_name,
+    InlineEditState, NavSection, SortColumn, SortDir, UiState, format_contact_name, mailto_url,
+    maps_url, tel_url,
 };
 use crate::theme::{
     NameFormat, RowDensity, ThemePalette, card_frame, pill_badge, primary_button,
@@ -47,6 +48,8 @@ pub struct TableOutput {
     pub open_help_tab: Option<HelpTab>,
     pub open_inspector: Option<ContactDraft>,
     pub close_inspector: bool,
+    pub copy_text: Option<(String, String)>,
+    pub open_url: Option<String>,
 }
 
 /// Compute rendered pixel widths for active columns matching V1's dynamic flexing behavior.
@@ -633,6 +636,20 @@ fn render_selection_bar(
             if count >= 2 && primary_button(ui, catalog.tr("Merge Selected"), palette).clicked() {
                 let ids: Vec<Uuid> = state.selected_ids.iter().copied().collect();
                 out.open_modal = Some(ActiveModal::Confirm(ConfirmAction::MergeSelected { ids }));
+            }
+            if ui.button("Export CSV").clicked() {
+                let ids: Vec<Uuid> = state.selected_ids.iter().copied().collect();
+                out.host_actions.push(HostAction::PickExportFile {
+                    format: ExportFormat::Csv,
+                    contact_ids: Some(ids),
+                });
+            }
+            if ui.button("Export vCard").clicked() {
+                let ids: Vec<Uuid> = state.selected_ids.iter().copied().collect();
+                out.host_actions.push(HostAction::PickExportFile {
+                    format: ExportFormat::Vcf,
+                    contact_ids: Some(ids),
+                });
             }
             if ui.button(catalog.tr("Delete Selected")).clicked() {
                 let ids: Vec<Uuid> = state.selected_ids.iter().copied().collect();
@@ -1644,15 +1661,24 @@ fn render_cell(
         return;
     }
 
-    let reserve_star_w = if col == ColumnId::Name && (contact.pinned || cell.row_hovered) {
+    let has_quick_hover = cell.row_hovered
+        && !val.is_empty()
+        && matches!(col, ColumnId::Email | ColumnId::Phone | ColumnId::Address);
+    let reserve_right_w = if col == ColumnId::Name && (contact.pinned || cell.row_hovered) {
         30.0
+    } else if has_quick_hover {
+        match col {
+            ColumnId::Email | ColumnId::Phone => 84.0,
+            ColumnId::Address => 48.0,
+            _ => 0.0,
+        }
     } else {
         0.0
     };
     let interact_rect = egui::Rect::from_min_max(
         cell.rect.min,
         egui::pos2(
-            (cell.rect.max.x - reserve_star_w).max(cell.rect.min.x),
+            (cell.rect.max.x - reserve_right_w).max(cell.rect.min.x),
             cell.rect.max.y,
         ),
     );
@@ -1665,10 +1691,10 @@ fn render_cell(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     cell_ui.shrink_clip_rect(inner_rect);
-    let mut star_clicked = false;
+    let mut action_clicked = false;
     match col {
         ColumnId::Name => {
-            star_clicked = render_name_cell(
+            action_clicked = render_name_cell(
                 &mut cell_ui,
                 state,
                 cell,
@@ -1687,15 +1713,71 @@ fn render_cell(
                 palette.text
             };
             let display = if is_empty { "—" } else { val };
-            cell_ui.add(
-                egui::Label::new(RichText::new(display).size(12.5).color(color))
-                    .truncate()
-                    .selectable(false),
-            );
+            let text_w = (inner_rect.width() - reserve_right_w).max(32.0);
+            cell_ui.allocate_ui(Vec2::new(text_w, inner_rect.height()), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(display).size(12.5).color(color))
+                        .truncate()
+                        .selectable(false),
+                );
+            });
+            if has_quick_hover {
+                cell_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    match col {
+                        ColumnId::Email => {
+                            if ui
+                                .small_button("Copy")
+                                .on_hover_text("Copy email")
+                                .clicked()
+                            {
+                                out.copy_text = Some(("Email".to_owned(), val.to_owned()));
+                                action_clicked = true;
+                            }
+                            if ui
+                                .small_button("Mail")
+                                .on_hover_text("Compose email")
+                                .clicked()
+                            {
+                                out.open_url = Some(mailto_url(val));
+                                action_clicked = true;
+                            }
+                        }
+                        ColumnId::Phone => {
+                            if ui
+                                .small_button("Copy")
+                                .on_hover_text("Copy phone")
+                                .clicked()
+                            {
+                                out.copy_text = Some(("Phone".to_owned(), val.to_owned()));
+                                action_clicked = true;
+                            }
+                            if ui
+                                .small_button("Call")
+                                .on_hover_text("Call phone")
+                                .clicked()
+                            {
+                                out.open_url = Some(tel_url(val));
+                                action_clicked = true;
+                            }
+                        }
+                        ColumnId::Address
+                            if ui
+                                .small_button("Maps")
+                                .on_hover_text("Open address in Maps")
+                                .clicked() =>
+                        {
+                            out.open_url = Some(maps_url(val));
+                            action_clicked = true;
+                        }
+                        _ => {}
+                    }
+                });
+            }
         }
     }
 
-    if !star_clicked {
+    if !action_clicked {
         if interact.double_clicked() && is_inline_editable(col) {
             state.inline_edit = Some(InlineEditState {
                 contact_id: contact.id,

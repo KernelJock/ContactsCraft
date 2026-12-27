@@ -9,13 +9,13 @@ use std::sync::Arc;
 use chrono::Utc;
 use contactscraft_core::{
     AuditFieldChange, BackupProvider, BackupReason, BackupSettings, CanonicalContact, ContactGroup,
-    ContactProfile, DeletedGroupTombstone, GroupOrigin, HygieneFixOutcome, MASS_DELETE_THRESHOLD,
-    ProviderKind, TRASH_RETENTION_DAYS, apply_hygiene_fix, compute_contact_field_changes,
-    contact_display_name, create_snapshot, create_snapshot_dedup, create_tombstone,
-    evaluate_smart_filter, find_duplicates, find_hygiene_issues, jaro_winkler_similarity,
-    list_snapshots, list_trash, load_snapshot_contacts, merge_all_exact, merge_contacts,
-    normalize_email, phone_match_keys, prune_expired_trash, purge_trash, redact_secrets,
-    restore_from_trash,
+    ContactProfile, DeletedContactTombstone, DeletedGroupTombstone, GroupOrigin, HygieneFixOutcome,
+    MASS_DELETE_THRESHOLD, ProviderKind, TRASH_RETENTION_DAYS, apply_hygiene_fix,
+    compute_contact_field_changes, compute_contact_hash, contact_display_name, create_snapshot,
+    create_snapshot_dedup, create_tombstone, evaluate_smart_filter, find_duplicates,
+    find_hygiene_issues, jaro_winkler_similarity, list_snapshots, list_trash,
+    load_snapshot_contacts, merge_all_exact, merge_contacts, normalize_email, normalize_phone_e164,
+    phone_match_keys, prune_expired_trash, purge_trash, redact_secrets, restore_from_trash,
 };
 use contactscraft_sync::{
     GoogleConnector, HubSyncEngine, ICloudConnector, M365Connector, ProviderClient,
@@ -24,17 +24,29 @@ use contactscraft_sync::{
 };
 use contactscraft_vcard::{
     VcardVersion, parse_csv, parse_signature, parse_vcards, serialize_contact_vcard,
-    write_contacts_csv,
+    write_birthdays_anniversaries_ics, write_contacts_csv, write_mailing_labels_html,
+    write_printable_contact_list_html,
 };
 use uuid::Uuid;
 
 use crate::commands::{
-    ActivityEvent, Command, CommandOutput, EngineError, ExportFormat, ExportReport, HealthReport,
-    ImportReport, MAX_ACCOUNTS_PER_PROVIDER, MergeExactReport,
+    ActivityEvent, Command, CommandOutput, ConflictResolution, EngineError, ExportFormat,
+    ExportReport, HealthReport, ImportReport, MAX_ACCOUNTS_PER_PROVIDER, MergeExactReport,
 };
 use crate::credentials::{CredentialStore, InMemoryCredentialStore};
 use crate::sandbox::AutomationRoots;
 use crate::store::{HubStore, LoadedWorkspace};
+
+const MAX_UNDO_HISTORY: usize = 50;
+
+#[derive(Debug, Clone)]
+struct UndoSnapshot {
+    label: String,
+    contacts: Vec<CanonicalContact>,
+    groups: Vec<ContactGroup>,
+    deleted_contacts: Vec<DeletedContactTombstone>,
+    deleted_groups: Vec<DeletedGroupTombstone>,
+}
 
 /// Single command-first engine shared identically by GUI, CLI, and MCP server.
 pub struct Engine {
@@ -46,6 +58,8 @@ pub struct Engine {
     credentials: Box<dyn CredentialStore>,
     connectors: HashMap<String, Arc<dyn ProviderClient>>,
     sync_engine: HubSyncEngine,
+    undo_stack: Vec<UndoSnapshot>,
+    redo_stack: Vec<UndoSnapshot>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -97,6 +111,8 @@ impl Engine {
             credentials: Box::new(InMemoryCredentialStore::default()),
             connectors: HashMap::new(),
             sync_engine: HubSyncEngine::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -123,6 +139,8 @@ impl Engine {
             credentials,
             connectors: HashMap::new(),
             sync_engine: HubSyncEngine::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
         engine.dedup_singleton_accounts()?;
         Ok(engine)
@@ -487,6 +505,82 @@ impl Engine {
     /// Dispatch a synchronous registered command.
     pub fn dispatch(&mut self, command: Command) -> Result<CommandOutput, EngineError> {
         self.sync_if_db_changed()?;
+        let pre_undo = undo_label_for(&command).map(|label| self.capture_undo_snapshot(label));
+        let res = self.dispatch_inner(command);
+        if res.is_ok()
+            && let Some(snap) = pre_undo
+        {
+            self.undo_stack.push(snap);
+            if self.undo_stack.len() > MAX_UNDO_HISTORY {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+        }
+        res
+    }
+
+    fn capture_undo_snapshot(&self, label: &str) -> UndoSnapshot {
+        UndoSnapshot {
+            label: label.to_owned(),
+            contacts: self.workspace.hub.contacts.clone(),
+            groups: self.workspace.hub.groups.clone(),
+            deleted_contacts: self.workspace.hub.deleted_contacts.clone(),
+            deleted_groups: self.workspace.hub.deleted_groups.clone(),
+        }
+    }
+
+    fn apply_undo_snapshot(&mut self, snap: UndoSnapshot) {
+        self.workspace.hub.contacts = snap.contacts;
+        self.workspace.hub.groups = snap.groups;
+        self.workspace.hub.deleted_contacts = snap.deleted_contacts;
+        self.workspace.hub.deleted_groups = snap.deleted_groups;
+    }
+
+    fn undo_last(&mut self) -> Result<CommandOutput, EngineError> {
+        let Some(prev) = self.undo_stack.pop() else {
+            return Err(EngineError::Validation("nothing to undo".to_owned()));
+        };
+        let label = prev.label.clone();
+        let current = self.capture_undo_snapshot(&label);
+        self.redo_stack.push(current);
+        if self.redo_stack.len() > MAX_UNDO_HISTORY {
+            self.redo_stack.remove(0);
+        }
+        self.apply_undo_snapshot(prev);
+        self.persist()?;
+        self.record_activity(
+            "details",
+            "undo",
+            &format!("Undid: {label}"),
+            "local",
+            Vec::new(),
+        );
+        Ok(CommandOutput::Undone { label })
+    }
+
+    fn redo_last(&mut self) -> Result<CommandOutput, EngineError> {
+        let Some(next) = self.redo_stack.pop() else {
+            return Err(EngineError::Validation("nothing to redo".to_owned()));
+        };
+        let label = next.label.clone();
+        let current = self.capture_undo_snapshot(&label);
+        self.undo_stack.push(current);
+        if self.undo_stack.len() > MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.apply_undo_snapshot(next);
+        self.persist()?;
+        self.record_activity(
+            "details",
+            "redo",
+            &format!("Redid: {label}"),
+            "local",
+            Vec::new(),
+        );
+        Ok(CommandOutput::Redone { label })
+    }
+
+    fn dispatch_inner(&mut self, command: Command) -> Result<CommandOutput, EngineError> {
         match command {
             Command::Health => Ok(CommandOutput::Health(HealthReport {
                 app: "ContactsCraft".to_owned(),
@@ -524,6 +618,7 @@ impl Engine {
                 add_group_ids,
                 remove_group_ids,
                 clear_notes,
+                normalize_phones_country,
             } => self.bulk_update(BulkUpdateArgs {
                 contact_ids,
                 company,
@@ -533,6 +628,7 @@ impl Engine {
                 add_group_ids,
                 remove_group_ids,
                 clear_notes,
+                normalize_phones_country,
             }),
             Command::ParseSignature { text } => {
                 Ok(CommandOutput::Signature(parse_signature(&text).into()))
@@ -619,6 +715,17 @@ impl Engine {
             Command::SyncRun { .. } => Err(EngineError::Unsupported(
                 "use dispatch_async() to execute SyncRun",
             )),
+            Command::ListConflicts => Ok(CommandOutput::Conflicts {
+                conflicts: self.workspace.hub.pending_conflicts.clone(),
+            }),
+            Command::ResolveConflict {
+                conflict_id,
+                resolution,
+            } => self.resolve_conflict(&conflict_id, resolution),
+            Command::ResyncContact {
+                contact_id,
+                account_id,
+            } => self.resync_contact(contact_id, account_id.as_deref()),
             Command::GetBackupSettings => Ok(CommandOutput::BackupSettings {
                 retention_count: self.backup_settings.retention_count,
                 auto_backup_before_sync: self.backup_settings.auto_backup_before_sync,
@@ -676,7 +783,19 @@ impl Engine {
                 })
             }
             Command::ImportFile { path } => self.import_file(&path),
-            Command::ExportFile { path, format } => self.export_file(&path, format),
+            Command::ExportFile {
+                path,
+                format,
+                contact_ids,
+            } => self.export_file(&path, format, contact_ids.as_deref()),
+            Command::Undo => self.undo_last(),
+            Command::Redo => self.redo_last(),
+            Command::UndoStatus => Ok(CommandOutput::UndoStatus {
+                can_undo: !self.undo_stack.is_empty(),
+                can_redo: !self.redo_stack.is_empty(),
+                undo_label: self.undo_stack.last().map(|s| s.label.clone()),
+                redo_label: self.redo_stack.last().map(|s| s.label.clone()),
+            }),
             Command::ListActivity { limit } => {
                 let _ = self.sync_if_db_changed();
                 let max = limit.unwrap_or(100);
@@ -1114,6 +1233,11 @@ impl Engine {
             }
         }
         let display = contact_display_name(&contact);
+        for g in &mut self.workspace.hub.groups {
+            if contact.groups.contains(&g.id) && !g.members.contains(&contact.id) {
+                g.members.push(contact.id);
+            }
+        }
         self.workspace.hub.contacts.insert(0, contact.clone());
         self.persist()?;
         self.record_activity(
@@ -1150,6 +1274,7 @@ impl Engine {
                     updated.dirty_providers.push(link_key.clone());
                 }
             }
+            sync_group_memberships(&mut self.workspace.hub.groups, &updated);
         }
         let diffs = compute_contact_field_changes(&before, &updated);
         let display = contact_display_name(&updated);
@@ -1347,6 +1472,21 @@ impl Engine {
                 contact.notes = None;
                 changed = true;
             }
+            if let Some(ref country) = args.normalize_phones_country {
+                let cc_opt =
+                    (!country.trim().is_empty()).then(|| country.trim().to_ascii_uppercase());
+                for phone in &mut contact.phones {
+                    let region = cc_opt.as_deref().or(phone.country_code.as_deref());
+                    let normalized = normalize_phone_e164(&phone.number, region);
+                    if !normalized.is_empty() && normalized != phone.number {
+                        phone.number = normalized;
+                        if let Some(ref cc) = cc_opt {
+                            phone.country_code = Some(cc.clone());
+                        }
+                        changed = true;
+                    }
+                }
+            }
             let mut groups_changed = false;
             for &gid in &args.add_group_ids {
                 if !contact.groups.contains(&gid) {
@@ -1372,6 +1512,7 @@ impl Engine {
                         contact.dirty_providers.push(link_key);
                     }
                 }
+                sync_group_memberships(&mut self.workspace.hub.groups, contact);
             }
             if changed {
                 contact.updated_at = Some(now);
@@ -2047,25 +2188,41 @@ impl Engine {
         &mut self,
         path: &Path,
         format: ExportFormat,
+        contact_ids: Option<&[Uuid]>,
     ) -> Result<CommandOutput, EngineError> {
         let safe_path = self.resolve_write_path(path)?;
+        let selected: Vec<&CanonicalContact> = match contact_ids {
+            Some(ids) => {
+                let id_set: HashSet<Uuid> = ids.iter().copied().collect();
+                self.workspace
+                    .hub
+                    .contacts
+                    .iter()
+                    .filter(|c| id_set.contains(&c.id))
+                    .collect()
+            }
+            None => self.workspace.hub.contacts.iter().collect(),
+        };
         let content = match format {
-            ExportFormat::Vcf => self
-                .workspace
-                .hub
-                .contacts
+            ExportFormat::Vcf => selected
                 .iter()
                 .map(|c| serialize_contact_vcard(&c.to_parsed(), VcardVersion::V3_0))
                 .collect::<String>(),
             ExportFormat::Csv => {
-                let parsed: Vec<_> = self
-                    .workspace
-                    .hub
-                    .contacts
-                    .iter()
-                    .map(CanonicalContact::to_parsed)
-                    .collect();
+                let parsed: Vec<_> = selected.iter().map(|c| c.to_parsed()).collect();
                 write_contacts_csv(&parsed)
+            }
+            ExportFormat::IcsCalendar => {
+                let parsed: Vec<_> = selected.iter().map(|c| c.to_parsed()).collect();
+                write_birthdays_anniversaries_ics(&parsed)
+            }
+            ExportFormat::PrintableListHtml => {
+                let parsed: Vec<_> = selected.iter().map(|c| c.to_parsed()).collect();
+                write_printable_contact_list_html(&parsed, "ContactsCraft Directory")
+            }
+            ExportFormat::MailingLabelsHtml => {
+                let parsed: Vec<_> = selected.iter().map(|c| c.to_parsed()).collect();
+                write_mailing_labels_html(&parsed)
             }
         };
         if let Some(parent) = safe_path.parent() {
@@ -2077,8 +2234,184 @@ impl Engine {
         Ok(CommandOutput::Exported(ExportReport {
             path: safe_path,
             format,
-            exported: self.workspace.hub.contacts.len(),
+            exported: selected.len(),
         }))
+    }
+
+    fn resolve_conflict(
+        &mut self,
+        conflict_id: &str,
+        resolution: ConflictResolution,
+    ) -> Result<CommandOutput, EngineError> {
+        let Some(pos) = self
+            .workspace
+            .hub
+            .pending_conflicts
+            .iter()
+            .position(|c| c.id == conflict_id)
+        else {
+            return Err(EngineError::NotFound(format!("conflict {conflict_id}")));
+        };
+        let conflict = self.workspace.hub.pending_conflicts.remove(pos);
+        let now = Utc::now();
+        let link_key = conflict.account_id.trim().to_ascii_lowercase();
+        let strategy_label = match &resolution {
+            ConflictResolution::KeepLocal => "keep_local",
+            ConflictResolution::KeepRemote => "keep_remote",
+            ConflictResolution::Custom { .. } => "field_by_field",
+        };
+
+        if let Some(contact) = self
+            .workspace
+            .hub
+            .contacts
+            .iter_mut()
+            .find(|c| c.id == conflict.contact_id)
+        {
+            let before = contact.clone();
+            match resolution {
+                ConflictResolution::KeepLocal => {
+                    if !contact.dirty_providers.contains(&link_key) {
+                        contact.dirty_providers.push(link_key.clone());
+                    }
+                    contact.updated_at = Some(now);
+                }
+                ConflictResolution::KeepRemote => {
+                    let remote = &conflict.remote_snapshot;
+                    contact.first_name = remote.first_name.clone();
+                    contact.last_name = remote.last_name.clone();
+                    contact.nick_name = remote.nick_name.clone();
+                    contact.company = remote.company.clone();
+                    contact.title = remote.title.clone();
+                    contact.emails = remote.emails.clone();
+                    contact.phones = remote.phones.clone();
+                    contact.addresses = remote.addresses.clone();
+                    contact.birthday = remote.birthday.clone();
+                    contact.notes = remote.notes.clone();
+                    if remote.avatar_bytes.is_some() {
+                        contact.avatar_bytes = remote.avatar_bytes.clone();
+                        contact.avatar_hash = remote.avatar_hash.clone();
+                    }
+                    contact.updated_at = Some(now);
+                    let new_hash = compute_contact_hash(contact);
+                    if let Some(link) = contact.links.get_mut(&link_key) {
+                        if let Some(etag) = &conflict.remote_etag {
+                            link.etag = Some(etag.clone());
+                        }
+                        link.last_synced_hash = Some(new_hash);
+                    }
+                    contact.dirty_providers.retain(|p| p != &link_key);
+                    let other_keys: Vec<String> = contact
+                        .links
+                        .keys()
+                        .filter(|k| k.as_str() != link_key.as_str())
+                        .cloned()
+                        .collect();
+                    for other in other_keys {
+                        if !contact.dirty_providers.contains(&other) {
+                            contact.dirty_providers.push(other);
+                        }
+                    }
+                }
+                ConflictResolution::Custom { contact: custom } => {
+                    contact.first_name = custom.first_name;
+                    contact.last_name = custom.last_name;
+                    contact.nick_name = custom.nick_name;
+                    contact.company = custom.company;
+                    contact.title = custom.title;
+                    contact.emails = custom.emails;
+                    contact.phones = custom.phones;
+                    contact.addresses = custom.addresses;
+                    contact.birthday = custom.birthday;
+                    contact.notes = custom.notes;
+                    contact.updated_at = Some(now);
+                    let linked_keys: Vec<String> = contact.links.keys().cloned().collect();
+                    for key in linked_keys {
+                        if !contact.dirty_providers.contains(&key) {
+                            contact.dirty_providers.push(key);
+                        }
+                    }
+                }
+            }
+            let field_changes = compute_contact_field_changes(&before, contact);
+            let name = contact_display_name(contact);
+            let detail = format!(
+                "Resolved sync conflict for {name} ({}) via {strategy_label}",
+                conflict.account_name
+            );
+            self.persist()?;
+            self.record_activity_with_counts(
+                "sync",
+                "conflict_resolved",
+                &detail,
+                &conflict.account_name,
+                BTreeMap::new(),
+                field_changes,
+            );
+        } else {
+            self.persist()?;
+        }
+
+        Ok(CommandOutput::ConflictResolved {
+            conflict_id: conflict.id,
+            contact_id: conflict.contact_id,
+        })
+    }
+
+    fn resync_contact(
+        &mut self,
+        contact_id: Uuid,
+        account_id: Option<&str>,
+    ) -> Result<CommandOutput, EngineError> {
+        let Some(contact) = self
+            .workspace
+            .hub
+            .contacts
+            .iter_mut()
+            .find(|c| c.id == contact_id)
+        else {
+            return Err(EngineError::NotFound(format!("contact {contact_id}")));
+        };
+        let target_keys: Vec<String> = if let Some(acc_id) = account_id {
+            let key = acc_id.trim().to_ascii_lowercase();
+            if contact.links.contains_key(&key) {
+                vec![key]
+            } else {
+                return Err(EngineError::NotFound(format!(
+                    "link for account {acc_id} on contact {contact_id}"
+                )));
+            }
+        } else {
+            contact.links.keys().cloned().collect()
+        };
+        for key in &target_keys {
+            if let Some(link) = contact.links.get_mut(key) {
+                link.read_only = false;
+                link.read_only_reason = None;
+                link.last_synced_hash = None;
+            }
+            if !contact.dirty_providers.contains(key) {
+                contact.dirty_providers.push(key.clone());
+            }
+        }
+        contact.updated_at = Some(Utc::now());
+        let name = contact_display_name(contact);
+        self.persist()?;
+        self.record_activity_with_counts(
+            "sync",
+            "contact_resync_queued",
+            &format!(
+                "Queued {name} for re-sync on {} account(s)",
+                target_keys.len()
+            ),
+            "Local",
+            BTreeMap::new(),
+            Vec::new(),
+        );
+        Ok(CommandOutput::ContactQueuedForSync {
+            contact_id,
+            account_ids: target_keys,
+        })
     }
 }
 
@@ -2091,6 +2424,42 @@ struct BulkUpdateArgs {
     add_group_ids: Vec<Uuid>,
     remove_group_ids: Vec<Uuid>,
     clear_notes: bool,
+    normalize_phones_country: Option<String>,
+}
+
+fn sync_group_memberships(groups: &mut [ContactGroup], contact: &CanonicalContact) {
+    for g in groups {
+        if contact.groups.contains(&g.id) {
+            if !g.members.contains(&contact.id) {
+                g.members.push(contact.id);
+            }
+            if g.provider != contactscraft_core::GroupProviderKind::Local && contact.links.len() > 1
+            {
+                g.provider = contactscraft_core::GroupProviderKind::All;
+            }
+        } else {
+            g.members.retain(|cid| *cid != contact.id);
+        }
+    }
+}
+
+const fn undo_label_for(cmd: &Command) -> Option<&'static str> {
+    match cmd {
+        Command::CreateContact { .. } => Some("Create contact"),
+        Command::UpdateContact { .. } => Some("Edit contact"),
+        Command::DeleteContact { .. } => Some("Delete contact"),
+        Command::BulkDeleteContacts { .. } => Some("Bulk delete contacts"),
+        Command::BulkUpdateContacts { .. } => Some("Bulk edit contacts"),
+        Command::SetContactAvatar { .. } => Some("Update photo"),
+        Command::CreateGroup { .. } => Some("Create group"),
+        Command::UpdateGroup { .. } => Some("Update group"),
+        Command::DeleteGroup { .. } => Some("Delete group"),
+        Command::MergeContacts { .. } => Some("Merge contacts"),
+        Command::MergeAllExact => Some("Merge exact duplicates"),
+        Command::ApplyHygieneFix { .. } => Some("Apply hygiene fix"),
+        Command::RestoreTrash { .. } => Some("Restore from Trash"),
+        _ => None,
+    }
 }
 
 fn provider_display_label(provider: ProviderKind) -> &'static str {

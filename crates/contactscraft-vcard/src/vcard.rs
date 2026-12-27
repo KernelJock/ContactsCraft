@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::types::{
-    ParsedAddress, ParsedContact, ParsedEmail, ParsedGroupVcard, ParsedPhone, ParsedPhoto,
-    ParsedVcardEntry, VcardError, VcardVersion,
+    ParsedAddress, ParsedContact, ParsedCustomField, ParsedEmail, ParsedGroupVcard, ParsedPhone,
+    ParsedPhoto, ParsedRelation, ParsedUrl, ParsedVcardEntry, VcardError, VcardVersion,
 };
 
 struct VcardLine {
@@ -17,6 +17,7 @@ struct VcardLine {
     name: String,
     params: Vec<(String, String)>,
     value: String,
+    raw_line: String,
 }
 
 /// Normalize an iCloud CardDAV UID into a canonical RFC 4122 UUIDv4 string.
@@ -343,6 +344,7 @@ fn parse_content_line(raw: &str) -> Option<VcardLine> {
         name,
         params,
         value,
+        raw_line: raw.trim().to_owned(),
     })
 }
 
@@ -693,6 +695,88 @@ fn apply_contact_line(
         "PHOTO" if contact.photo.is_none() => {
             contact.photo = parse_photo_line(line);
         }
+        _ => apply_extended_contact_line(line, group_labels, contact),
+    }
+}
+
+fn apply_extended_contact_line(
+    line: &VcardLine,
+    group_labels: &BTreeMap<String, String>,
+    contact: &mut ParsedContact,
+) {
+    match line.name.as_str() {
+        "ANNIVERSARY" | "X-ANNIVERSARY" | "X-ABDATE" => {
+            if let Some(anniv) = normalize_vcard_bday(&line.value) {
+                contact.anniversary = Some(anniv);
+            }
+        }
+        "X-PRONOUNS" => {
+            let v = unescape_vcard_text(line.value.trim());
+            if !v.is_empty() {
+                contact.pronouns = Some(v);
+            }
+        }
+        "X-PHONETIC-FIRST-NAME" => {
+            let v = unescape_vcard_text(line.value.trim());
+            if !v.is_empty() {
+                contact.phonetic_first_name = Some(v);
+            }
+        }
+        "X-PHONETIC-LAST-NAME" => {
+            let v = unescape_vcard_text(line.value.trim());
+            if !v.is_empty() {
+                contact.phonetic_last_name = Some(v);
+            }
+        }
+        "URL" => {
+            let v = unescape_vcard_text(line.value.trim());
+            if !v.is_empty() {
+                let label = resolve_group_label(line, group_labels)
+                    .or_else(|| {
+                        param_value(&line.params, "TYPE")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "Website".to_owned());
+                contact.urls.push(ParsedUrl { label, url: v });
+            }
+        }
+        "RELATED" | "X-ABRELATEDNAMES" => {
+            let v = unescape_vcard_text(line.value.trim());
+            if !v.is_empty() {
+                let relation = resolve_group_label(line, group_labels)
+                    .or_else(|| {
+                        param_value(&line.params, "TYPE")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "Related".to_owned());
+                contact.relations.push(ParsedRelation { relation, name: v });
+            }
+        }
+        "X-CONTACTSCRAFT-FIELD" => {
+            let v = unescape_vcard_text(line.value.trim());
+            if !v.is_empty() {
+                let label = param_value(&line.params, "LABEL")
+                    .or_else(|| param_value(&line.params, "TYPE"))
+                    .map(|s| unescape_vcard_text(s.trim().trim_matches('"')))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Custom".to_owned());
+                contact
+                    .custom_fields
+                    .push(ParsedCustomField { label, value: v });
+            }
+        }
+        name if name.starts_with("X-")
+            && name != "X-ABLABEL"
+            && !name.starts_with("X-ADDRESSBOOKSERVER-")
+            && !line.raw_line.is_empty()
+            && !contact.extra_vcard_lines.contains(&line.raw_line) =>
+        {
+            contact.extra_vcard_lines.push(line.raw_line.clone());
+        }
         _ => {}
     }
 }
@@ -911,6 +995,7 @@ pub fn serialize_contact_vcard(contact: &ParsedContact, version: VcardVersion) -
     if let Some(bday) = contact.birthday.as_deref().filter(|s| !s.is_empty()) {
         lines.push(format!("BDAY:{}", sanitize_single_line(bday)));
     }
+    push_extended_vcard_lines(contact, version, &mut lines);
     if let Some(notes) = contact.notes.as_deref().filter(|s| !s.is_empty()) {
         lines.push(format!("NOTE:{}", escape_vcard_text(notes)));
     }
@@ -943,6 +1028,87 @@ pub fn serialize_contact_vcard(contact: &ParsedContact, version: VcardVersion) -
     }
     lines.push("END:VCARD".to_owned());
     join_folded_vcard(&lines)
+}
+
+fn push_extended_vcard_lines(
+    contact: &ParsedContact,
+    version: VcardVersion,
+    lines: &mut Vec<String>,
+) {
+    if let Some(anniv) = contact.anniversary.as_deref().filter(|s| !s.is_empty()) {
+        let prop = match version {
+            VcardVersion::V3_0 => "X-ANNIVERSARY",
+            VcardVersion::V4_0 => "ANNIVERSARY",
+        };
+        lines.push(format!("{prop}:{}", sanitize_single_line(anniv)));
+    }
+    if let Some(pronouns) = contact.pronouns.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("X-PRONOUNS:{}", escape_vcard_text(pronouns)));
+    }
+    if let Some(pf) = contact
+        .phonetic_first_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("X-PHONETIC-FIRST-NAME:{}", escape_vcard_text(pf)));
+    }
+    if let Some(pl) = contact
+        .phonetic_last_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("X-PHONETIC-LAST-NAME:{}", escape_vcard_text(pl)));
+    }
+    for entry in &contact.urls {
+        let clean_url = sanitize_single_line(&entry.url);
+        if !clean_url.is_empty() {
+            let utype = if entry.label.trim().is_empty() {
+                "HOME".to_owned()
+            } else {
+                sanitize_param_token(&entry.label)
+            };
+            lines.push(format!("URL;TYPE={utype}:{clean_url}"));
+        }
+    }
+    for rel in &contact.relations {
+        let clean_name = rel.name.trim();
+        if !clean_name.is_empty() {
+            let rtype = if rel.relation.trim().is_empty() {
+                "OTHER".to_owned()
+            } else {
+                sanitize_param_token(&rel.relation)
+            };
+            let prop = match version {
+                VcardVersion::V3_0 => "X-ABRELATEDNAMES",
+                VcardVersion::V4_0 => "RELATED",
+            };
+            lines.push(format!(
+                "{prop};TYPE={rtype}:{}",
+                escape_vcard_text(clean_name)
+            ));
+        }
+    }
+    for field in &contact.custom_fields {
+        let clean_val = field.value.trim();
+        if !clean_val.is_empty() {
+            let clean_label = sanitize_single_line(&field.label).replace('"', "");
+            let label = if clean_label.is_empty() {
+                "Custom".to_owned()
+            } else {
+                clean_label
+            };
+            lines.push(format!(
+                "X-CONTACTSCRAFT-FIELD;LABEL=\"{label}\":{}",
+                escape_vcard_text(clean_val)
+            ));
+        }
+    }
+    for extra in &contact.extra_vcard_lines {
+        let clean = sanitize_single_line(extra);
+        if !clean.is_empty() && clean.contains(':') {
+            lines.push(clean);
+        }
+    }
 }
 
 fn extract_bare_member_uid(raw: &str) -> String {

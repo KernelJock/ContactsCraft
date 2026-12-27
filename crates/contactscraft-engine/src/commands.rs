@@ -9,7 +9,9 @@ use contactscraft_core::{
     ContactGroup, ContactProfile, CoreError, DryRunPlan, DuplicateCluster, GroupProviderKind,
     HygieneIssue, HygieneIssueType, MergeFieldOverrides, SmartFilter, TrashedContactView,
 };
-use contactscraft_sync::{ProviderCredentials, SyncCycleReport, SyncError, V1Provider};
+use contactscraft_sync::{
+    ProviderCredentials, SyncConflict, SyncCycleReport, SyncError, V1Provider,
+};
 use contactscraft_vcard::{ParsedSignature, VcardError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -70,6 +72,9 @@ pub struct ActivityEvent {
 pub enum ExportFormat {
     Vcf,
     Csv,
+    IcsCalendar,
+    PrintableListHtml,
+    MailingLabelsHtml,
 }
 
 /// Errors returned by command dispatch, storage, or automation sandboxing.
@@ -118,6 +123,15 @@ pub enum EngineError {
     /// Command is not yet supported in this mode.
     #[error("not yet implemented: {0}")]
     Unsupported(&'static str),
+}
+
+/// Resolution strategy selected by the user for a `SyncConflict`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "strategy", rename_all = "snake_case")]
+pub enum ConflictResolution {
+    KeepLocal,
+    KeepRemote,
+    Custom { contact: Box<CanonicalContact> },
 }
 
 /// Registered engine commands shared identically by the GUI, CLI, and MCP server.
@@ -174,6 +188,8 @@ pub enum Command {
         remove_group_ids: Vec<Uuid>,
         #[serde(default)]
         clear_notes: bool,
+        #[serde(default)]
+        normalize_phones_country: Option<String>,
     },
     ParseSignature {
         text: String,
@@ -254,6 +270,16 @@ pub enum Command {
         #[serde(default)]
         force: bool,
     },
+    ListConflicts,
+    ResolveConflict {
+        conflict_id: String,
+        resolution: ConflictResolution,
+    },
+    ResyncContact {
+        contact_id: Uuid,
+        #[serde(default)]
+        account_id: Option<String>,
+    },
 
     // Backups & Trash
     GetBackupSettings,
@@ -291,7 +317,12 @@ pub enum Command {
     ExportFile {
         path: PathBuf,
         format: ExportFormat,
+        #[serde(default)]
+        contact_ids: Option<Vec<Uuid>>,
     },
+    Undo,
+    Redo,
+    UndoStatus,
     ListActivity {
         #[serde(default)]
         limit: Option<usize>,
@@ -415,6 +446,17 @@ pub enum CommandOutput {
     },
     SyncPreview(Box<DryRunPlan>),
     SyncResult(Box<SyncCycleReport>),
+    Conflicts {
+        conflicts: Vec<SyncConflict>,
+    },
+    ConflictResolved {
+        conflict_id: String,
+        contact_id: Uuid,
+    },
+    ContactQueuedForSync {
+        contact_id: Uuid,
+        account_ids: Vec<String>,
+    },
     Backups {
         backups: Vec<BackupEntry>,
     },
@@ -435,6 +477,18 @@ pub enum CommandOutput {
     },
     Imported(ImportReport),
     Exported(ExportReport),
+    UndoStatus {
+        can_undo: bool,
+        can_redo: bool,
+        undo_label: Option<String>,
+        redo_label: Option<String>,
+    },
+    Undone {
+        label: String,
+    },
+    Redone {
+        label: String,
+    },
     Activity {
         events: Vec<ActivityEvent>,
     },

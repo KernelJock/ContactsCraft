@@ -1,4 +1,5 @@
-//! Pluggable credential storage (in-memory for tests, locked owner-only atomic file for desktop/CLI).
+//! Pluggable credential storage (in-memory for tests, native OS keyring with automatic
+//! legacy-file migration and locked `0600` file fallback for headless environments).
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -8,9 +9,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use contactscraft_sync::ProviderCredentials;
+use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use uuid::Uuid;
 
 use crate::commands::EngineError;
+
+const KEYRING_SERVICE: &str = "com.contactscraft.credentials";
 
 /// Abstract credential store keeping provider tokens/passwords separate from `contacts` tables.
 pub trait CredentialStore: Send + Sync {
@@ -25,6 +30,11 @@ pub trait CredentialStore: Send + Sync {
 
     /// Load all stored credentials keyed by account ID.
     fn load_all(&self) -> Result<HashMap<String, ProviderCredentials>, EngineError>;
+
+    /// Human-readable name of the active storage backend (for diagnostics & UI).
+    fn backend_name(&self) -> &'static str {
+        "In-Memory"
+    }
 }
 
 /// Ephemeral in-memory credential store used by tests and default engine instances.
@@ -232,5 +242,248 @@ impl CredentialStore for FileCredentialStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.read_map()
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "Local File (0600)"
+    }
+}
+
+/// Low-level key/value secret backend (native OS keyring in production, mockable in tests).
+pub trait KeyringBackend: Send + Sync + std::fmt::Debug {
+    /// Read the stored secret payload, returning `Ok(None)` when no entry exists yet.
+    fn get_secret(&self) -> Result<Option<String>, String>;
+    /// Write or overwrite the secret payload.
+    fn set_secret(&self, payload: &str) -> Result<(), String>;
+    /// Delete the secret entry if present.
+    fn delete_secret(&self) -> Result<(), String>;
+}
+
+/// Native OS secret store backed by the `keyring` crate (macOS Keychain, Windows Credential
+/// Manager, Linux Secret Service).
+#[derive(Debug)]
+pub struct NativeKeyringBackend {
+    service: String,
+    user: String,
+}
+
+impl NativeKeyringBackend {
+    /// Create a native keyring handle scoped to a specific workspace credential path.
+    #[must_use]
+    pub fn for_path(legacy_path: &Path) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(legacy_path.to_string_lossy().as_bytes());
+        let digest = hex::encode(hasher.finalize());
+        let short = &digest[..16];
+        Self {
+            service: KEYRING_SERVICE.to_owned(),
+            user: format!("vault_{short}"),
+        }
+    }
+
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(&self.service, &self.user).map_err(|e| e.to_string())
+    }
+}
+
+impl KeyringBackend for NativeKeyringBackend {
+    fn get_secret(&self) -> Result<Option<String>, String> {
+        let entry = self.entry()?;
+        match entry.get_password() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn set_secret(&self, payload: &str) -> Result<(), String> {
+        let entry = self.entry()?;
+        entry.set_password(payload).map_err(|e| e.to_string())
+    }
+
+    fn delete_secret(&self) -> Result<(), String> {
+        let entry = self.entry()?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+/// Credential store backed by the native OS Keychain / Credential Manager / Secret Service.
+#[derive(Debug)]
+pub struct OsKeyringCredentialStore {
+    backend: Box<dyn KeyringBackend>,
+}
+
+impl OsKeyringCredentialStore {
+    /// Create an OS keyring credential store with an explicit backend (useful for testing).
+    #[must_use]
+    pub fn with_backend(backend: Box<dyn KeyringBackend>) -> Self {
+        Self { backend }
+    }
+
+    /// Create an OS keyring credential store scoped to `legacy_path`.
+    #[must_use]
+    pub fn for_path(legacy_path: &Path) -> Self {
+        Self::with_backend(Box::new(NativeKeyringBackend::for_path(legacy_path)))
+    }
+
+    fn read_map(&self) -> Result<HashMap<String, ProviderCredentials>, EngineError> {
+        let Some(raw) = self
+            .backend
+            .get_secret()
+            .map_err(|e| EngineError::Storage(format!("OS keyring read failed: {e}")))?
+        else {
+            return Ok(HashMap::new());
+        };
+        if raw.trim().is_empty() {
+            return Ok(HashMap::new());
+        }
+        serde_json::from_str(&raw)
+            .map_err(|e| EngineError::Storage(format!("invalid OS keyring JSON: {e}")))
+    }
+
+    fn write_map(&self, map: &HashMap<String, ProviderCredentials>) -> Result<(), EngineError> {
+        if map.is_empty() {
+            self.backend
+                .delete_secret()
+                .map_err(|e| EngineError::Storage(format!("OS keyring delete failed: {e}")))?;
+            return Ok(());
+        }
+        let payload = serde_json::to_string(map)
+            .map_err(|e| EngineError::Storage(format!("credential serialize failed: {e}")))?;
+        self.backend
+            .set_secret(&payload)
+            .map_err(|e| EngineError::Storage(format!("OS keyring write failed: {e}")))
+    }
+}
+
+impl CredentialStore for OsKeyringCredentialStore {
+    fn get(&self, account_id: &str) -> Result<Option<ProviderCredentials>, EngineError> {
+        let _in_proc = process_cred_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(self.read_map()?.remove(account_id))
+    }
+
+    fn set(&mut self, account_id: &str, creds: ProviderCredentials) -> Result<(), EngineError> {
+        let _in_proc = process_cred_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.read_map()?;
+        map.insert(account_id.to_owned(), creds);
+        self.write_map(&map)
+    }
+
+    fn remove(&mut self, account_id: &str) -> Result<(), EngineError> {
+        let _in_proc = process_cred_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.read_map()?;
+        map.remove(account_id);
+        self.write_map(&map)
+    }
+
+    fn load_all(&self) -> Result<HashMap<String, ProviderCredentials>, EngineError> {
+        let _in_proc = process_cred_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.read_map()
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "OS Keychain"
+    }
+}
+
+/// Production desktop & CLI credential store: prefers the native OS keyring, automatically
+/// migrates and removes any legacy plaintext `credentials.json`, and falls back cleanly to an
+/// owner-only (`0600`) file store on headless systems without an OS secret service.
+#[derive(Debug)]
+pub struct DesktopCredentialStore {
+    inner: DesktopCredentialInner,
+}
+
+#[derive(Debug)]
+enum DesktopCredentialInner {
+    Keyring(OsKeyringCredentialStore),
+    File(FileCredentialStore),
+}
+
+impl DesktopCredentialStore {
+    /// Open the desktop credential store using the native OS keyring (with automatic migration
+    /// from `legacy_file_path` and safe fallback to `FileCredentialStore` if unavailable).
+    #[must_use]
+    pub fn open(legacy_file_path: PathBuf) -> Self {
+        let backend = Box::new(NativeKeyringBackend::for_path(&legacy_file_path));
+        Self::open_with_backend(legacy_file_path, backend)
+    }
+
+    /// Open with an explicit `KeyringBackend` (used by tests to avoid touching the live OS
+    /// keychain).
+    #[must_use]
+    pub fn open_with_backend(legacy_file_path: PathBuf, backend: Box<dyn KeyringBackend>) -> Self {
+        let keyring_store = OsKeyringCredentialStore::with_backend(backend);
+        if let Ok(mut existing) = keyring_store.read_map() {
+            if legacy_file_path.is_file() {
+                let legacy = FileCredentialStore::new(legacy_file_path.clone());
+                if let Ok(legacy_map) = legacy.load_all() {
+                    if !legacy_map.is_empty() {
+                        for (k, v) in legacy_map {
+                            existing.entry(k).or_insert(v);
+                        }
+                        if keyring_store.write_map(&existing).is_ok() {
+                            let _ = fs::remove_file(&legacy_file_path);
+                        }
+                    } else {
+                        let _ = fs::remove_file(&legacy_file_path);
+                    }
+                }
+            }
+            return Self {
+                inner: DesktopCredentialInner::Keyring(keyring_store),
+            };
+        }
+        Self {
+            inner: DesktopCredentialInner::File(FileCredentialStore::new(legacy_file_path)),
+        }
+    }
+}
+
+impl CredentialStore for DesktopCredentialStore {
+    fn get(&self, account_id: &str) -> Result<Option<ProviderCredentials>, EngineError> {
+        match &self.inner {
+            DesktopCredentialInner::Keyring(k) => k.get(account_id),
+            DesktopCredentialInner::File(f) => f.get(account_id),
+        }
+    }
+
+    fn set(&mut self, account_id: &str, creds: ProviderCredentials) -> Result<(), EngineError> {
+        match &mut self.inner {
+            DesktopCredentialInner::Keyring(k) => k.set(account_id, creds),
+            DesktopCredentialInner::File(f) => f.set(account_id, creds),
+        }
+    }
+
+    fn remove(&mut self, account_id: &str) -> Result<(), EngineError> {
+        match &mut self.inner {
+            DesktopCredentialInner::Keyring(k) => k.remove(account_id),
+            DesktopCredentialInner::File(f) => f.remove(account_id),
+        }
+    }
+
+    fn load_all(&self) -> Result<HashMap<String, ProviderCredentials>, EngineError> {
+        match &self.inner {
+            DesktopCredentialInner::Keyring(k) => k.load_all(),
+            DesktopCredentialInner::File(f) => f.load_all(),
+        }
+    }
+
+    fn backend_name(&self) -> &'static str {
+        match &self.inner {
+            DesktopCredentialInner::Keyring(k) => k.backend_name(),
+            DesktopCredentialInner::File(f) => f.backend_name(),
+        }
     }
 }

@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use contactscraft_core::ProviderKind;
-use contactscraft_engine::{Command, CommandOutput, CredentialStore, Engine, FileCredentialStore};
+use contactscraft_engine::{
+    Command, CommandOutput, CredentialStore, DesktopCredentialStore, Engine,
+};
 use contactscraft_sync::{
     LoopbackOAuthListener, PkcePair, ProviderCredentials, TokenExchangeParams,
     build_google_auth_url, build_m365_auth_url, build_oauth_http_client, exchange_oauth_code,
@@ -210,7 +212,7 @@ fn is_auto_sync_due(
         db_path,
         backup_dir.to_path_buf(),
         None,
-        Box::new(FileCredentialStore::new(creds_path.to_path_buf())),
+        Box::new(DesktopCredentialStore::open(creds_path.to_path_buf())),
     ) else {
         return false;
     };
@@ -346,7 +348,7 @@ async fn execute_oauth_flow(
         fetched_email.is_some()
     ));
 
-    let mut store = FileCredentialStore::new(creds_path.to_path_buf());
+    let mut store = DesktopCredentialStore::open(creds_path.to_path_buf());
     store
         .set(&params.account_id, creds)
         .map_err(|e| e.to_string())?;
@@ -355,7 +357,7 @@ async fn execute_oauth_flow(
         db_path,
         backup_dir.to_path_buf(),
         None,
-        Box::new(FileCredentialStore::new(creds_path.to_path_buf())),
+        Box::new(DesktopCredentialStore::open(creds_path.to_path_buf())),
     ) && let Ok(CommandOutput::Accounts { accounts }) = engine.dispatch(Command::ListAccounts)
         && let Some(mut acc) = accounts.iter().find(|a| a.id == params.account_id).cloned()
     {
@@ -414,7 +416,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
         ctx.db_path,
         ctx.backup_dir.to_path_buf(),
         None,
-        Box::new(FileCredentialStore::new(ctx.creds_path.to_path_buf())),
+        Box::new(DesktopCredentialStore::open(ctx.creds_path.to_path_buf())),
     ) {
         Ok(e) => e,
         Err(err) => {

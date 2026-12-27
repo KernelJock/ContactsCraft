@@ -174,6 +174,10 @@ fn map_contact_tool(name: &str, args: &Value) -> Result<Option<Command>, String>
                     .get("clear_notes")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                normalize_phones_country: args
+                    .get("normalize_phones_country")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             }
         }
         "delete_contact" => Command::DeleteContact {
@@ -353,11 +357,20 @@ fn map_tool_to_command(name: &str, args: &Value) -> Result<Command, String> {
             let format = match req_str(args, "format")?.to_ascii_lowercase().as_str() {
                 "vcf" => ExportFormat::Vcf,
                 "csv" => ExportFormat::Csv,
+                "ics" | "ics_calendar" => ExportFormat::IcsCalendar,
+                "printable_html" | "printable_list_html" => ExportFormat::PrintableListHtml,
+                "mailing_labels_html" | "labels_html" => ExportFormat::MailingLabelsHtml,
                 other => return Err(format!("unsupported export format '{other}'")),
+            };
+            let contact_ids = if args.get("contact_ids").is_some() {
+                Some(parse_uuid_vec(args, "contact_ids")?)
+            } else {
+                None
             };
             Ok(Command::ExportFile {
                 path: PathBuf::from(req_str(args, "path")?),
                 format,
+                contact_ids,
             })
         }
         "list_activity" => Ok(Command::ListActivity {

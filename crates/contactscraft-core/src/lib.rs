@@ -23,10 +23,11 @@ pub use dedupe::{
 };
 pub use model::{
     AccountConfig, AccountHealthStatus, AccountProfile, AddressEntry, BackupProvider, BackupReason,
-    CanonicalContact, ContactGroup, ContactProfile, CoreError, DeletedContactTombstone,
-    DeletedGroupTombstone, DuplicateCluster, EmailEntry, GroupOrigin, GroupProviderKind,
-    HygieneIssue, HygieneIssueType, MASS_DELETE_THRESHOLD, PhoneEntry, ProviderKind, ProviderLink,
-    SyncDirection, TRASH_RETENTION_DAYS, contact_display_name,
+    CanonicalContact, ContactGroup, ContactProfile, CoreError, CustomFieldEntry,
+    DeletedContactTombstone, DeletedGroupTombstone, DuplicateCluster, EmailEntry, GroupOrigin,
+    GroupProviderKind, HygieneIssue, HygieneIssueType, MASS_DELETE_THRESHOLD, PhoneEntry,
+    ProviderKind, ProviderLink, RelationEntry, SyncDirection, TRASH_RETENTION_DAYS, UrlEntry,
+    contact_display_name,
 };
 pub use normalize::{
     compute_avatar_hash, compute_contact_content_hash, compute_contact_hash,

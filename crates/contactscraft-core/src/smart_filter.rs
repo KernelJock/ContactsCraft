@@ -24,6 +24,12 @@ pub enum SmartFilterField {
     Name,
     Title,
     Birthday,
+    Anniversary,
+    Nickname,
+    Pronouns,
+    Website,
+    Relation,
+    CustomField,
     Updated,
     Pinned,
 }
@@ -188,6 +194,27 @@ fn field_values(
         }
         SmartFilterField::Title => opt_vec(contact.title.as_deref()),
         SmartFilterField::Birthday => opt_vec(contact.birthday.as_deref()),
+        SmartFilterField::Anniversary => opt_vec(contact.anniversary.as_deref()),
+        SmartFilterField::Nickname => opt_vec(contact.nick_name.as_deref()),
+        SmartFilterField::Pronouns => opt_vec(contact.pronouns.as_deref()),
+        SmartFilterField::Website => contact
+            .urls
+            .iter()
+            .map(|u| u.url.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        SmartFilterField::Relation => contact
+            .relations
+            .iter()
+            .flat_map(|r| [r.relation.trim().to_owned(), r.name.trim().to_owned()])
+            .filter(|s| !s.is_empty())
+            .collect(),
+        SmartFilterField::CustomField => contact
+            .custom_fields
+            .iter()
+            .flat_map(|f| [f.label.trim().to_owned(), f.value.trim().to_owned()])
+            .filter(|s| !s.is_empty())
+            .collect(),
         SmartFilterField::Updated => contact
             .updated_at
             .map(|dt| vec![dt.format("%Y-%m-%d").to_string()])

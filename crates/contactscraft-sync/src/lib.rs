@@ -35,6 +35,6 @@ pub use photo::{
 };
 pub use types::{
     AccountSyncReport, BoxFuture, ProviderClient, ProviderCredentials, PullResult, PushBatchItem,
-    PushResult, RemoteContactRecord, RemoteGroupRecord, SyncConnector, SyncCycleReport, SyncError,
-    V1Provider,
+    PushResult, RemoteContactRecord, RemoteGroupRecord, SyncConflict, SyncConnector,
+    SyncCycleReport, SyncError, V1Provider,
 };

@@ -204,7 +204,39 @@ pub fn compute_contact_field_changes(
     let mut after_groups: Vec<String> = after.groups.iter().map(ToString::to_string).collect();
     after_groups.sort();
 
-    let checks: [(&str, String, String); 12] = [
+    let fmt_urls = |c: &CanonicalContact| {
+        c.urls
+            .iter()
+            .map(|u| u.url.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let fmt_rels = |c: &CanonicalContact| {
+        c.relations
+            .iter()
+            .map(|r| format!("{}: {}", r.relation.trim(), r.name.trim()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let fmt_custom = |c: &CanonicalContact| {
+        c.custom_fields
+            .iter()
+            .map(|f| format!("{}: {}", f.label.trim(), f.value.trim()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let fmt_phonetic = |c: &CanonicalContact| {
+        format!(
+            "{} {}",
+            c.phonetic_first_name.as_deref().unwrap_or("").trim(),
+            c.phonetic_last_name.as_deref().unwrap_or("").trim()
+        )
+        .trim()
+        .to_owned()
+    };
+
+    let checks: [(&str, String, String); 18] = [
         (
             "first_name",
             before.first_name.trim().to_owned(),
@@ -221,6 +253,12 @@ pub fn compute_contact_field_changes(
             after.nick_name.as_deref().unwrap_or("").trim().to_owned(),
         ),
         (
+            "pronouns",
+            before.pronouns.as_deref().unwrap_or("").trim().to_owned(),
+            after.pronouns.as_deref().unwrap_or("").trim().to_owned(),
+        ),
+        ("phonetic_name", fmt_phonetic(before), fmt_phonetic(after)),
+        (
             "company",
             before.company.as_deref().unwrap_or("").trim().to_owned(),
             after.company.as_deref().unwrap_or("").trim().to_owned(),
@@ -235,6 +273,19 @@ pub fn compute_contact_field_changes(
             before.birthday.as_deref().unwrap_or("").trim().to_owned(),
             after.birthday.as_deref().unwrap_or("").trim().to_owned(),
         ),
+        (
+            "anniversary",
+            before
+                .anniversary
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_owned(),
+            after.anniversary.as_deref().unwrap_or("").trim().to_owned(),
+        ),
+        ("urls", fmt_urls(before), fmt_urls(after)),
+        ("relations", fmt_rels(before), fmt_rels(after)),
+        ("custom_fields", fmt_custom(before), fmt_custom(after)),
         (
             "notes",
             before.notes.as_deref().unwrap_or("").trim().to_owned(),

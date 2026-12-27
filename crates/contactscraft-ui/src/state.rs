@@ -7,7 +7,7 @@ use contactscraft_core::{
     ContactProfile, DryRunPlan, DuplicateCluster, HygieneIssue, MatchMode, ProviderKind,
     SmartFilter, SmartFilterField, SmartFilterOperator, SyncDirection, TrashedContactView,
 };
-use contactscraft_engine::{ActivityEvent, ExportFormat, SignatureReport};
+use contactscraft_engine::{ActivityEvent, ExportFormat, SignatureReport, SyncConflict};
 use uuid::Uuid;
 
 use crate::theme::{NameFormat, RowDensity, ThemeMode};
@@ -300,6 +300,9 @@ pub enum ActiveModal {
     Confirm(ConfirmAction),
     LinkedInImport,
     Help,
+    ConflictResolution(Option<String>),
+    FirstRunWizard,
+    QrCode(Uuid),
 }
 
 /// Tab inside the Merge & Fix modal.
@@ -345,7 +348,10 @@ pub enum HostAction {
         tenant_id: Option<String>,
     },
     PickImportFile,
-    PickExportFile(ExportFormat),
+    PickExportFile {
+        format: ExportFormat,
+        contact_ids: Option<Vec<Uuid>>,
+    },
     ExportDiagnostics(String),
     PickContactPhoto(Uuid),
     OpenDataFolder,
@@ -385,14 +391,21 @@ pub struct ContactDraft {
     pub first_name: String,
     pub last_name: String,
     pub nick_name: String,
+    pub pronouns: String,
+    pub phonetic_first_name: String,
+    pub phonetic_last_name: String,
     pub company: String,
     pub title: String,
     pub birthday: String,
+    pub anniversary: String,
     pub profile: ContactProfile,
     pub pinned: bool,
     pub notes: String,
     pub emails: Vec<(String, String)>,
     pub phones: Vec<(String, String)>,
+    pub urls: Vec<(String, String)>,
+    pub relations: Vec<(String, String)>,
+    pub custom_fields: Vec<(String, String)>,
     pub groups: BTreeSet<Uuid>,
     pub street: String,
     pub city: String,
@@ -431,9 +444,13 @@ impl ContactDraft {
             first_name: c.first_name.clone(),
             last_name: c.last_name.clone(),
             nick_name: c.nick_name.clone().unwrap_or_default(),
+            pronouns: c.pronouns.clone().unwrap_or_default(),
+            phonetic_first_name: c.phonetic_first_name.clone().unwrap_or_default(),
+            phonetic_last_name: c.phonetic_last_name.clone().unwrap_or_default(),
             company: c.company.clone().unwrap_or_default(),
             title: c.title.clone().unwrap_or_default(),
             birthday: c.birthday.clone().unwrap_or_default(),
+            anniversary: c.anniversary.clone().unwrap_or_default(),
             profile: c.profile,
             pinned: c.pinned,
             notes: c.notes.clone().unwrap_or_default(),
@@ -446,6 +463,21 @@ impl ContactDraft {
                 .phones
                 .iter()
                 .map(|p| (p.label.clone(), p.number.clone()))
+                .collect(),
+            urls: c
+                .urls
+                .iter()
+                .map(|u| (u.label.clone(), u.url.clone()))
+                .collect(),
+            relations: c
+                .relations
+                .iter()
+                .map(|r| (r.relation.clone(), r.name.clone()))
+                .collect(),
+            custom_fields: c
+                .custom_fields
+                .iter()
+                .map(|f| (f.label.clone(), f.value.clone()))
                 .collect(),
             groups: c.groups.iter().copied().collect(),
             street: addr.and_then(|a| a.street.clone()).unwrap_or_default(),
@@ -468,12 +500,43 @@ impl ContactDraft {
         c.first_name = self.first_name.trim().to_owned();
         c.last_name = self.last_name.trim().to_owned();
         c.nick_name = non_empty(&self.nick_name);
+        c.pronouns = non_empty(&self.pronouns);
+        c.phonetic_first_name = non_empty(&self.phonetic_first_name);
+        c.phonetic_last_name = non_empty(&self.phonetic_last_name);
         c.company = non_empty(&self.company);
         c.title = non_empty(&self.title);
         c.birthday = non_empty(&self.birthday);
+        c.anniversary = non_empty(&self.anniversary);
         c.profile = self.profile;
         c.pinned = self.pinned;
         c.notes = non_empty(&self.notes);
+        c.urls = self
+            .urls
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(l, v)| contactscraft_core::UrlEntry {
+                label: l.trim().to_owned(),
+                url: v.trim().to_owned(),
+            })
+            .collect();
+        c.relations = self
+            .relations
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(l, v)| contactscraft_core::RelationEntry {
+                relation: l.trim().to_owned(),
+                name: v.trim().to_owned(),
+            })
+            .collect();
+        c.custom_fields = self
+            .custom_fields
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(l, v)| contactscraft_core::CustomFieldEntry {
+                label: l.trim().to_owned(),
+                value: v.trim().to_owned(),
+            })
+            .collect();
         c.emails = self
             .emails
             .iter()
@@ -595,8 +658,15 @@ impl ContactDraft {
             || self.state.trim() != orig_draft.state.trim()
             || self.zip.trim() != orig_draft.zip.trim()
             || self.country.trim() != orig_draft.country.trim()
+            || self.pronouns.trim() != orig_draft.pronouns.trim()
+            || self.phonetic_first_name.trim() != orig_draft.phonetic_first_name.trim()
+            || self.phonetic_last_name.trim() != orig_draft.phonetic_last_name.trim()
+            || self.anniversary.trim() != orig_draft.anniversary.trim()
             || normalized_pairs(&self.emails) != normalized_pairs(&orig_draft.emails)
             || normalized_pairs(&self.phones) != normalized_pairs(&orig_draft.phones)
+            || normalized_pairs(&self.urls) != normalized_pairs(&orig_draft.urls)
+            || normalized_pairs(&self.relations) != normalized_pairs(&orig_draft.relations)
+            || normalized_pairs(&self.custom_fields) != normalized_pairs(&orig_draft.custom_fields)
     }
 }
 
@@ -642,6 +712,7 @@ pub struct BulkEditDraft {
     pub profile: Option<ContactProfile>,
     pub pinned: Option<bool>,
     pub clear_notes: bool,
+    pub normalize_phones_country: Option<String>,
     pub add_group_ids: BTreeSet<Uuid>,
     pub remove_group_ids: BTreeSet<Uuid>,
 }
@@ -655,6 +726,7 @@ impl BulkEditDraft {
             || self.profile.is_some()
             || self.pinned.is_some()
             || self.clear_notes
+            || self.normalize_phones_country.is_some()
             || !self.add_group_ids.is_empty()
             || !self.remove_group_ids.is_empty()
     }
@@ -901,6 +973,15 @@ pub struct UiState {
     pub backups: Vec<BackupEntry>,
     pub trash: Vec<TrashedContactView>,
     pub activity: Vec<ActivityEvent>,
+    pub conflicts: Vec<SyncConflict>,
+    pub conflict_field_picks: BTreeMap<String, bool>,
+    pub onboarding_completed: bool,
+    pub wizard_step: u8,
+    pub wizard_initial_pull_done: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_label: Option<String>,
+    pub redo_label: Option<String>,
     pub filter_match_ids: Option<BTreeSet<Uuid>>,
 }
 
@@ -974,9 +1055,97 @@ impl Default for UiState {
             backups: Vec::new(),
             trash: Vec::new(),
             activity: Vec::new(),
+            conflicts: Vec::new(),
+            conflict_field_picks: BTreeMap::new(),
+            onboarding_completed: false,
+            wizard_step: 0,
+            wizard_initial_pull_done: false,
+            can_undo: false,
+            can_redo: false,
+            undo_label: None,
+            redo_label: None,
             filter_match_ids: None,
         }
     }
+}
+
+/// Percent-encode a query string component for external quick-action URLs.
+#[must_use]
+pub fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push_str("%20"),
+            b => {
+                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// Build a `mailto:` quick-action URL for an email address.
+#[must_use]
+pub fn mailto_url(email: &str) -> String {
+    format!("mailto:{}", email.trim())
+}
+
+/// Build a `tel:` quick-action URL for a phone number.
+#[must_use]
+pub fn tel_url(phone: &str) -> String {
+    let clean: String = phone
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '+')
+        .collect();
+    format!("tel:{clean}")
+}
+
+/// Build an `sms:` quick-action URL for a phone number.
+#[must_use]
+pub fn sms_url(phone: &str) -> String {
+    let clean: String = phone
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '+')
+        .collect();
+    format!("sms:{clean}")
+}
+
+/// Build a `facetime:` quick-action URL for a phone number or email.
+#[must_use]
+pub fn facetime_url(target: &str) -> String {
+    format!("facetime:{}", target.trim())
+}
+
+/// Build a native Maps quick-action URL for a postal address string.
+#[must_use]
+pub fn maps_url(address: &str) -> String {
+    let encoded = percent_encode_query(address.trim());
+    if cfg!(target_os = "macos") {
+        format!("https://maps.apple.com/?q={encoded}")
+    } else {
+        format!("https://www.google.com/maps/search/?api=1&query={encoded}")
+    }
+}
+
+/// Build a zero-config "Find on LinkedIn" people search URL for a contact.
+#[must_use]
+pub fn linkedin_search_url(first_name: &str, last_name: &str, company: Option<&str>) -> String {
+    let keywords = [
+        first_name.trim(),
+        last_name.trim(),
+        company.unwrap_or("").trim(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    format!(
+        "https://www.linkedin.com/search/results/people/?keywords={}",
+        percent_encode_query(&keywords)
+    )
 }
 
 /// Format a contact name according to the active `NameFormat`.

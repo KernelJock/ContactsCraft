@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::log::{sync_log_error, sync_log_info};
 use crate::types::{
     AccountSyncReport, ProviderClient, ProviderCredentials, PullResult, PushBatchItem, PushResult,
-    RemoteContactRecord, SyncCycleReport, SyncError,
+    RemoteContactRecord, SyncConflict, SyncCycleReport, SyncError,
 };
 
 /// Mutable canonical state synchronized by `HubSyncEngine`.
@@ -31,6 +31,8 @@ pub struct HubState {
     pub deleted_contacts: Vec<DeletedContactTombstone>,
     pub deleted_groups: Vec<DeletedGroupTombstone>,
     pub sync_tokens: BTreeMap<String, String>,
+    #[serde(default)]
+    pub pending_conflicts: Vec<SyncConflict>,
 }
 
 /// Async 3-way baseline hub-and-spoke sync orchestrator with single-flight locking.
@@ -293,8 +295,10 @@ const fn group_provider_for(provider: ProviderKind) -> GroupProviderKind {
     }
 }
 
-fn group_matches_account(group: &ContactGroup, provider: ProviderKind) -> bool {
-    group.provider == GroupProviderKind::All || group.provider == group_provider_for(provider)
+fn group_matches_account(group: &ContactGroup, provider: ProviderKind, link_key: &str) -> bool {
+    group.provider == GroupProviderKind::All
+        || group.provider == group_provider_for(provider)
+        || group.remote_ids.contains_key(link_key)
 }
 
 fn reconcile_pulled_groups(state: &mut HubState, account: &AccountConfig, pull: &PullResult) {
@@ -340,6 +344,11 @@ fn reconcile_pulled_groups(state: &mut HubState, account: &AccountConfig, pull: 
         };
 
         let group_id = state.groups[group_idx].id;
+        if state.groups[group_idx].provider != GroupProviderKind::All
+            && state.groups[group_idx].provider != group_provider_for(account.provider)
+        {
+            state.groups[group_idx].provider = GroupProviderKind::All;
+        }
         state.groups[group_idx]
             .remote_ids
             .insert(link_key.clone(), rg.remote_id.clone());
@@ -351,6 +360,10 @@ fn reconcile_pulled_groups(state: &mut HubState, account: &AccountConfig, pull: 
             .filter(|s| !s.is_empty())
             .collect();
         for contact in &mut state.contacts {
+            let has_local_pending = is_explicitly_dirty(contact, provider_key, &link_key);
+            if has_local_pending {
+                continue;
+            }
             let link_rid = contact.links.get(&link_key).map(|l| l.remote_id.as_str());
             let in_member_list = link_rid.is_some_and(|rid| {
                 rg.member_remote_ids.iter().any(|m| m == rid)
@@ -380,18 +393,18 @@ async fn push_account_groups(
 ) {
     let link_key = acc.id.trim().to_ascii_lowercase();
     for group in &mut state.groups {
-        if !group_matches_account(group, acc.provider) {
+        if !group_matches_account(group, acc.provider, &link_key) {
             continue;
         }
         let member_remote_ids: Vec<String> = state
             .contacts
             .iter()
-            .filter(|c| c.groups.contains(&group.id) || group.members.contains(&c.id))
+            .filter(|c| c.groups.contains(&group.id))
             .filter_map(|c| c.links.get(&link_key).map(|l| l.remote_id.clone()))
             .collect();
         let existing_rid = group.remote_ids.get(&link_key).cloned();
         let gid_str = group.id.to_string();
-        if let Ok(Some(remote_id)) = client
+        match client
             .push_group(
                 creds,
                 &gid_str,
@@ -401,7 +414,16 @@ async fn push_account_groups(
             )
             .await
         {
-            group.remote_ids.insert(link_key.clone(), remote_id);
+            Ok(Some(remote_id)) => {
+                group.remote_ids.insert(link_key.clone(), remote_id);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                sync_log_error(&format!(
+                    "Phase 3 group push failed (account={}, group={}): {err}",
+                    acc.id, group.name
+                ));
+            }
         }
     }
 }
@@ -506,6 +528,82 @@ fn refresh_unchanged_link_metadata(
         .insert("last_synced_remote_hash".to_owned(), remote_content_hash);
 }
 
+fn compute_differing_fields(local: &CanonicalContact, remote: &CanonicalContact) -> Vec<String> {
+    let mut fields = Vec::new();
+    if local.first_name.trim() != remote.first_name.trim() {
+        fields.push("first_name".to_owned());
+    }
+    if local.last_name.trim() != remote.last_name.trim() {
+        fields.push("last_name".to_owned());
+    }
+    if local.company.as_deref().unwrap_or("").trim()
+        != remote.company.as_deref().unwrap_or("").trim()
+    {
+        fields.push("company".to_owned());
+    }
+    if local.title.as_deref().unwrap_or("").trim() != remote.title.as_deref().unwrap_or("").trim() {
+        fields.push("title".to_owned());
+    }
+    if local.emails != remote.emails {
+        fields.push("emails".to_owned());
+    }
+    if local.phones != remote.phones {
+        fields.push("phones".to_owned());
+    }
+    if local.addresses != remote.addresses {
+        fields.push("addresses".to_owned());
+    }
+    if local.birthday != remote.birthday {
+        fields.push("birthday".to_owned());
+    }
+    if local.notes.as_deref().unwrap_or("").trim() != remote.notes.as_deref().unwrap_or("").trim() {
+        fields.push("notes".to_owned());
+    }
+    if local.avatar_hash != remote.avatar_hash {
+        fields.push("photo".to_owned());
+    }
+    fields
+}
+
+fn upsert_pending_conflict(
+    pending: &mut Vec<SyncConflict>,
+    account: &AccountConfig,
+    local: &CanonicalContact,
+    remote: &CanonicalContact,
+    remote_id: String,
+    remote_etag: Option<String>,
+    now: DateTime<Utc>,
+) {
+    let differing_fields = compute_differing_fields(local, remote);
+    let mut remote_snap = remote.clone();
+    remote_snap.id = local.id;
+    if let Some(existing) = pending
+        .iter_mut()
+        .find(|c| c.contact_id == local.id && c.account_id == account.id)
+    {
+        existing.remote_id = remote_id;
+        existing.remote_etag = remote_etag;
+        existing.detected_at = now;
+        *existing.local_snapshot = local.clone();
+        *existing.remote_snapshot = remote_snap;
+        existing.differing_fields = differing_fields;
+        return;
+    }
+    pending.push(SyncConflict {
+        id: Uuid::new_v4().to_string(),
+        contact_id: local.id,
+        account_id: account.id.clone(),
+        account_name: account.name.clone(),
+        provider: account.provider,
+        remote_id,
+        remote_etag,
+        detected_at: now,
+        local_snapshot: Box::new(local.clone()),
+        remote_snapshot: Box::new(remote_snap),
+        differing_fields,
+    });
+}
+
 fn apply_pull_result(
     state: &mut HubState,
     account: &AccountConfig,
@@ -582,6 +680,45 @@ fn apply_pull_result(
             }
 
             let prev_link = matched.links.get(&link_key).cloned();
+            let local_has_unpushed = prev_link.as_ref().is_some_and(|l| {
+                let hash_diverged = l
+                    .last_synced_hash
+                    .as_deref()
+                    .is_some_and(|h| h != compute_contact_hash(matched));
+                let dirty_for_acc = matched.dirty_providers.iter().any(|p| {
+                    let low = p.trim().to_ascii_lowercase();
+                    low == link_key || low == provider_key
+                });
+                let ts_unpushed = matched.updated_at.is_some_and(|upd| {
+                    l.last_pushed_at
+                        .or(matched.last_pushed_at)
+                        .is_some_and(|p| upd > p)
+                });
+                hash_diverged && (dirty_for_acc || ts_unpushed)
+            });
+            let remote_actually_changed = prev_link.as_ref().is_some_and(|l| {
+                l.metadata
+                    .get("last_synced_remote_hash")
+                    .map(String::as_str)
+                    .is_some_and(|h| h != remote_content_hash)
+            });
+            let local_content_hash = compute_contact_content_hash(matched);
+            if local_has_unpushed
+                && remote_actually_changed
+                && local_content_hash != remote_content_hash
+            {
+                let local_snap = matched.clone();
+                upsert_pending_conflict(
+                    &mut state.pending_conflicts,
+                    account,
+                    &local_snap,
+                    &candidate,
+                    rec.remote_id.clone(),
+                    rec.etag.clone(),
+                    now,
+                );
+                report.conflicts += 1;
+            }
             let remote_applied = merge_remote_record(matched, rec, provider, prev_link.as_ref());
             if !remote_applied && matched.avatar_bytes.is_none() && rec.avatar_bytes.is_some() {
                 matched.avatar_bytes = rec.avatar_bytes.clone();
@@ -791,6 +928,16 @@ fn record_push_success(
     );
 }
 
+fn is_explicitly_dirty(contact: &CanonicalContact, provider_key: &str, link_key: &str) -> bool {
+    let matches_key = |items: &[String]| {
+        items.iter().any(|k| {
+            let low = k.trim().to_ascii_lowercase();
+            low == provider_key || low == link_key
+        })
+    };
+    matches_key(&contact.dirty_providers) || matches_key(&contact.create_in_providers)
+}
+
 fn should_push_contact(
     contact: &CanonicalContact,
     account: &AccountConfig,
@@ -807,6 +954,9 @@ fn should_push_contact(
         if link.read_only {
             return false;
         }
+        if is_explicitly_dirty(contact, provider_key, &link_key) {
+            return true;
+        }
         let hash = compute_contact_hash(contact);
         if link.last_synced_hash.as_deref() != Some(hash.as_str()) {
             return true;
@@ -818,7 +968,6 @@ fn should_push_contact(
     }
     // Any in-scope unlinked contact should be pushed to active pushing accounts
     // (connectors match against existing remote contacts before creating).
-    let _ = provider_key;
     true
 }
 
@@ -965,6 +1114,21 @@ async fn execute_account_push(
             }
             Ok(res) if res.conflict => {
                 acc_report.conflicts += 1;
+                let remote_snap = ctx
+                    .remote_snapshot
+                    .iter()
+                    .find(|r| r.remote_id == res.remote_id)
+                    .map(|r| remote_to_canonical(r, ctx.now))
+                    .unwrap_or_else(|| contact.clone());
+                upsert_pending_conflict(
+                    &mut state.pending_conflicts,
+                    ctx.acc,
+                    contact,
+                    &remote_snap,
+                    res.remote_id,
+                    res.etag,
+                    ctx.now,
+                );
             }
             Ok(res) => {
                 record_push_success(contact, ctx.acc, &link_key, ctx.clear_generic, ctx.now, res);

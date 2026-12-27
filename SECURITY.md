@@ -1,33 +1,64 @@
-# Security Policy
+# Security Policy & Threat Model
 
-## Local-First Data & Credential Storage
+## Local-First Architecture
 
-ContactsCraft is designed as a strictly local-first application. It does not operate a hosted backend, proxy, or telemetry service.
+ContactsCraft is a strictly local-first pure-Rust desktop application and CLI. It operates **zero** hosted backend servers, cloud relays, analytics, or telemetry endpoints.
 
-- **Local Persistence (`0600`):** OAuth tokens, refresh tokens, provider account configurations, local SQLite contact databases, avatars, and automatic pre-sync `.vcf` backup snapshots are stored strictly on your local machine under `bridge/.state/`. Sensitive credential and token files are written with owner-only (`0600`) file permissions.
-- **Direct Provider Communication:** When you connect macOS Contacts, iCloud (CardDAV), Google Contacts (People API), or Microsoft 365 (Microsoft Graph), the local FastAPI bridge communicates directly between `127.0.0.1` and those provider APIs using your own desktop OAuth credentials or local OS permissions.
-- **Localhost Binding:** By default, the local bridge (`127.0.0.1:8765`) and frontend dev server bind to loopback addresses so they are not exposed to external network interfaces.
+- **Credential Storage (OS Keychain First):** OAuth refresh tokens, access tokens, and CardDAV app-specific passwords are stored in your operating system's native secret store via the Rust `keyring` crate (**macOS Keychain**, **Windows Credential Manager**, or **Linux Secret Service**). Legacy `credentials.json` files are migrated automatically on launch. On headless systems without an OS secret service, ContactsCraft falls back to an atomic, cross-process-locked owner-only (`0600`) file.
+- **Local Contact Database:** Canonical contacts, groups, sync baselines, 90-day Trash tombstones, and redacted activity logs are stored locally in a WAL-mode SQLite database (`rusqlite` bundled SQLite `>= 3.54.1`) with owner-only (`0600`) file permissions on Unix.
+- **Automatic Local Backups:** Pre-sync, pre-merge, and pre-bulk-edit `.vcf` snapshots stay strictly on your local disk under your user application data directory.
+- **Sandboxed MCP Automation:** `contactscraft-cli mcp` refuses to start unless both `--automation-read-root` and `--automation-write-root` are explicitly supplied, and rejects any file access outside those roots.
+
+---
+
+## 1-Page Threat Model
+
+### Assets Protected
+1. **Provider Credentials:** Google/Microsoft OAuth tokens and Apple iCloud app-specific passwords.
+2. **Personal Contact Data:** Names, emails, phone numbers, postal addresses, notes, and photos.
+3. **Remote Address Books:** Preventing accidental mass deletions or silent field overwrites during multi-provider sync.
+
+### Trust Boundaries & Mitigations
+| Boundary | Risk | Mitigation |
+| :--- | :--- | :--- |
+| **Local Disk / Multi-User Host** | Another local user or process reads stored tokens or contacts. | Tokens live in OS Keychain / Credential Manager / Secret Service (never inside SQLite or logs). SQLite DB and fallback credential files enforce `0600` permissions on Unix. |
+| **OAuth Loopback Callback** | Local port interception or CSRF during browser sign-in. | OAuth 2.0 Authorization Code flow with **PKCE (`S256`)**, per-request random `state` validation, ephemeral `127.0.0.1` loopback listener, and automatic shutdown after callback. |
+| **Provider Sync & Deletions** | Stale remote state, echo loops, or bulk remote wipes. | 3-way baseline sync (`etag`, `content_hash`, `avatar_hash`), single-flight cross-process SQLite lease, `MASS_DELETE_THRESHOLD` (`> 25`) guard, 90-day Trash retention, and automatic GFS `.vcf` snapshots. |
+| **Logs & Diagnostics** | Sensitive tokens or personal details leaked in Activity Log or exported diagnostics. | All Activity Log field diffs and diagnostics exports are redacted before persistence/export; tokens and secrets are never logged. |
+| **MCP / External Automation** | Unintended file exfiltration or writes outside allowed paths. | Mandatory `--automation-read-root` and `--automation-write-root` canonicalized path containment checks. |
+
+### Exact Outbound Network Endpoints
+ContactsCraft initiates outbound HTTPS (`rustls`) connections **only** to providers you explicitly configure and enable:
+- **Google Contacts:** `https://accounts.google.com`, `https://oauth2.googleapis.com`, `https://people.googleapis.com`
+- **Microsoft 365 / Outlook.com:** `https://login.microsoftonline.com`, `https://graph.microsoft.com`
+- **Apple iCloud CardDAV:** `https://contacts.icloud.com` (and Apple-returned partition hosts `*.icloud.com`)
+- **Local macOS Contacts:** No network traffic — communicates locally via macOS `Contacts.framework`.
+
+No other outbound connections are made.
+
+---
 
 ## Contributor & Issue Hygiene
 
-Before opening a pull request, issue, or discussion, please verify that you are **not** sharing or committing any personal or sensitive files:
+Before opening a pull request, issue, or discussion, verify that you are **not** sharing or committing any personal or sensitive files:
 
-- Never commit `.env`, `.env.*`, `bridge/.env`, `bridge/credentials.json`, or `bridge/token.json`.
-- Never commit anything inside `bridge/.state/` (SQLite databases, OAuth token caches, avatars, or `.vcf` backup snapshots).
-- Never attach or commit `.vcf` exports, LinkedIn or provider `.csv` exports, or unredacted diagnostic logs (`*diagnostics*.txt`).
-- Redact all OAuth client secrets (such as `GOCSPX-...`), access/refresh tokens, email addresses, phone numbers, and real contact names before pasting logs or error traces into GitHub issues.
+- Never commit `.env`, `.env.*`, `credentials.json`, `token.json`, `m365_token_cache.json`, or `*.db` / `*.sqlite*`.
+- Never commit personal `.vcf` exports, LinkedIn or provider `.csv` exports, or unredacted diagnostic logs.
+- All automated tests and fixtures MUST use 100% synthetic contact data and isolated temporary directories.
+- Redact OAuth client secrets (such as `GOCSPX-...`), access/refresh tokens, email addresses, phone numbers, and real contact names before pasting logs into GitHub issues.
+
+---
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in ContactsCraft (such as credential leakage, unsafe file permissions, localhost exposure, OAuth redirect/state flaws, or XSS/injection issues), **please do not report it in a public GitHub issue**.
+If you discover a security vulnerability in ContactsCraft (such as credential leakage, unsafe file permissions, OAuth redirect/state flaws, or path-sandbox bypasses), **please do not report it in a public GitHub issue**.
 
-Instead, report it privately using **GitHub Security Advisories** (**Security -> Advisories -> Report a vulnerability** on this repository).
+Instead, report it privately using **GitHub Security Advisories** (**Security → Advisories → Report a vulnerability** on this repository).
 
 Please include:
-
 1. A clear description of the vulnerability and its potential impact.
 2. Minimal steps to reproduce the issue (using synthetic or redacted data only).
-3. Affected files, endpoints, or commit SHA (if known).
+3. Affected files, crates, or commit SHA (if known).
 4. Any suggested remediation or mitigation, if you have one.
 
-Reports will be acknowledged and triaged as promptly as possible. Once a fix is verified, details will be disclosed responsibly alongside the patched release.
+Reports will be acknowledged and triaged promptly. Once a fix is verified, details will be disclosed responsibly alongside the patched release.

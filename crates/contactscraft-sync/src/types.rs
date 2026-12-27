@@ -226,6 +226,25 @@ pub struct SyncCycleReport {
     pub accounts: BTreeMap<String, AccountSyncReport>,
 }
 
+/// Interactive conflict record emitted when both local and remote changed since the last baseline
+/// or a remote ETag precondition check failed during push.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncConflict {
+    pub id: String,
+    pub contact_id: uuid::Uuid,
+    pub account_id: String,
+    pub account_name: String,
+    pub provider: ProviderKind,
+    pub remote_id: String,
+    #[serde(default)]
+    pub remote_etag: Option<String>,
+    pub detected_at: DateTime<Utc>,
+    pub local_snapshot: Box<CanonicalContact>,
+    pub remote_snapshot: Box<CanonicalContact>,
+    #[serde(default)]
+    pub differing_fields: Vec<String>,
+}
+
 /// Minimal health trait implemented by sync connectors.
 pub trait SyncConnector {
     /// Provider identifier handled by this connector.

@@ -10,7 +10,7 @@ use contactscraft_core::{
     AccountConfig, CanonicalContact, ContactGroup, DeletedContactTombstone, DeletedGroupTombstone,
     IgnoredPairs, SmartFilter,
 };
-use contactscraft_sync::HubState;
+use contactscraft_sync::{HubState, SyncConflict};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS sync_lease (
     owner TEXT NOT NULL,
     acquired_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    id TEXT PRIMARY KEY,
+    json TEXT NOT NULL
+);
 "#;
 
 impl HubStore {
@@ -107,7 +111,18 @@ impl HubStore {
             .map_err(|e| EngineError::Storage(format!("failed setting synchronous mode: {e}")))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| EngineError::Storage(format!("failed initializing schema: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         Ok(Self { conn })
+    }
+
+    /// Return the bundled SQLite engine version string (e.g. `"3.54.1"`).
+    #[must_use]
+    pub fn sqlite_version() -> &'static str {
+        rusqlite::version()
     }
 
     /// Return SQLite's monotonic `PRAGMA data_version` counter (increments on external commits).
@@ -218,6 +233,7 @@ impl HubStore {
         let deleted_contacts: Vec<DeletedContactTombstone> =
             self.load_json_rows("deleted_contacts")?;
         let deleted_groups: Vec<DeletedGroupTombstone> = self.load_json_rows("deleted_groups")?;
+        let pending_conflicts: Vec<SyncConflict> = self.load_json_rows("sync_conflicts")?;
         let smart_filters: Vec<SmartFilter> = self.load_json_rows("smart_filters")?;
 
         let mut sync_tokens = BTreeMap::new();
@@ -274,6 +290,7 @@ impl HubStore {
                 deleted_contacts,
                 deleted_groups,
                 sync_tokens,
+                pending_conflicts,
             },
             smart_filters,
             ignored_pairs,
@@ -344,6 +361,11 @@ impl HubStore {
             &tx,
             "smart_filters",
             ws.smart_filters.iter().map(|f| (f.id.clone(), f)),
+        )?;
+        Self::replace_json_table(
+            &tx,
+            "sync_conflicts",
+            ws.hub.pending_conflicts.iter().map(|c| (c.id.clone(), c)),
         )?;
 
         tx.execute("DELETE FROM sync_tokens", [])

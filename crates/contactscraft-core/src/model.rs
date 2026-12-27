@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use contactscraft_vcard::{
-    ParsedAddress, ParsedContact, ParsedEmail, ParsedPhone, ParsedPhoto, VcardError,
+    ParsedAddress, ParsedContact, ParsedCustomField, ParsedEmail, ParsedPhone, ParsedPhoto,
+    ParsedRelation, ParsedUrl, VcardError,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -250,6 +251,27 @@ pub struct AddressEntry {
     pub formatted: Option<String>,
 }
 
+/// Website or social profile URL entry on a canonical contact.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UrlEntry {
+    pub label: String,
+    pub url: String,
+}
+
+/// Relationship entry on a canonical contact (e.g. Spouse, Assistant, Manager).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RelationEntry {
+    pub relation: String,
+    pub name: String,
+}
+
+/// User-defined custom key-value field on a canonical contact.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CustomFieldEntry {
+    pub label: String,
+    pub value: String,
+}
+
 /// 3-way baseline sync link connecting a canonical contact to a remote account record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderLink {
@@ -275,6 +297,12 @@ pub struct CanonicalContact {
     pub first_name: String,
     pub last_name: String,
     pub nick_name: Option<String>,
+    #[serde(default)]
+    pub pronouns: Option<String>,
+    #[serde(default)]
+    pub phonetic_first_name: Option<String>,
+    #[serde(default)]
+    pub phonetic_last_name: Option<String>,
     pub company: Option<String>,
     pub title: Option<String>,
     #[serde(default)]
@@ -284,12 +312,22 @@ pub struct CanonicalContact {
     #[serde(default)]
     pub addresses: Vec<AddressEntry>,
     #[serde(default)]
+    pub urls: Vec<UrlEntry>,
+    #[serde(default)]
+    pub relations: Vec<RelationEntry>,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomFieldEntry>,
+    #[serde(default)]
+    pub extra_vcard_lines: Vec<String>,
+    #[serde(default)]
     pub groups: Vec<Uuid>,
     #[serde(default)]
     pub profile: ContactProfile,
     #[serde(default)]
     pub tags: Vec<String>,
     pub birthday: Option<String>,
+    #[serde(default)]
+    pub anniversary: Option<String>,
     pub notes: Option<String>,
     pub raw_vcard: Option<String>,
     pub updated_at: Option<DateTime<Utc>>,
@@ -319,15 +357,23 @@ impl Default for CanonicalContact {
             first_name: String::new(),
             last_name: String::new(),
             nick_name: None,
+            pronouns: None,
+            phonetic_first_name: None,
+            phonetic_last_name: None,
             company: None,
             title: None,
             emails: Vec::new(),
             phones: Vec::new(),
             addresses: Vec::new(),
+            urls: Vec::new(),
+            relations: Vec::new(),
+            custom_fields: Vec::new(),
+            extra_vcard_lines: Vec::new(),
             groups: Vec::new(),
             profile: ContactProfile::Shared,
             tags: Vec::new(),
             birthday: None,
+            anniversary: None,
             notes: None,
             raw_vcard: None,
             updated_at: None,
@@ -385,6 +431,30 @@ impl CanonicalContact {
                 formatted: a.formatted,
             })
             .collect();
+        let urls = parsed
+            .urls
+            .into_iter()
+            .map(|u| UrlEntry {
+                label: u.label,
+                url: u.url,
+            })
+            .collect();
+        let relations = parsed
+            .relations
+            .into_iter()
+            .map(|r| RelationEntry {
+                relation: r.relation,
+                name: r.name,
+            })
+            .collect();
+        let custom_fields = parsed
+            .custom_fields
+            .into_iter()
+            .map(|f| CustomFieldEntry {
+                label: f.label,
+                value: f.value,
+            })
+            .collect();
         let avatar_bytes = parsed.photo.map(|p| p.bytes);
 
         Self {
@@ -392,13 +462,21 @@ impl CanonicalContact {
             first_name: parsed.first_name,
             last_name: parsed.last_name,
             nick_name: parsed.nick_name,
+            pronouns: parsed.pronouns,
+            phonetic_first_name: parsed.phonetic_first_name,
+            phonetic_last_name: parsed.phonetic_last_name,
             company: parsed.company,
             title: parsed.title,
             emails,
             phones,
             addresses,
+            urls,
+            relations,
+            custom_fields,
+            extra_vcard_lines: parsed.extra_vcard_lines,
             tags: parsed.groups,
             birthday: parsed.birthday,
+            anniversary: parsed.anniversary,
             notes: parsed.notes,
             raw_vcard: parsed.raw_vcard,
             updated_at: Some(now),
@@ -440,6 +518,30 @@ impl CanonicalContact {
                 formatted: a.formatted.clone(),
             })
             .collect();
+        let urls = self
+            .urls
+            .iter()
+            .map(|u| ParsedUrl {
+                label: u.label.clone(),
+                url: u.url.clone(),
+            })
+            .collect();
+        let relations = self
+            .relations
+            .iter()
+            .map(|r| ParsedRelation {
+                relation: r.relation.clone(),
+                name: r.name.clone(),
+            })
+            .collect();
+        let custom_fields = self
+            .custom_fields
+            .iter()
+            .map(|f| ParsedCustomField {
+                label: f.label.clone(),
+                value: f.value.clone(),
+            })
+            .collect();
         let photo = self.avatar_bytes.as_ref().map(|bytes| ParsedPhoto {
             bytes: bytes.clone(),
             media_type: "image/jpeg".to_owned(),
@@ -450,12 +552,20 @@ impl CanonicalContact {
             first_name: self.first_name.clone(),
             last_name: self.last_name.clone(),
             nick_name: self.nick_name.clone(),
+            pronouns: self.pronouns.clone(),
+            phonetic_first_name: self.phonetic_first_name.clone(),
+            phonetic_last_name: self.phonetic_last_name.clone(),
             company: self.company.clone(),
             title: self.title.clone(),
             emails,
             phones,
             addresses,
             birthday: self.birthday.clone(),
+            anniversary: self.anniversary.clone(),
+            urls,
+            relations,
+            custom_fields,
+            extra_vcard_lines: self.extra_vcard_lines.clone(),
             notes: self.notes.clone(),
             groups: self.tags.clone(),
             photo,

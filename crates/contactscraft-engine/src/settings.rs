@@ -20,6 +20,8 @@ pub struct AppPrefs {
     pub auto_backup_before_sync: bool,
     #[serde(default = "default_inspector_width")]
     pub inspector_width: u32,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppPrefs {
@@ -39,6 +41,7 @@ impl Default for AppPrefs {
             retention_count: 30,
             auto_backup_before_sync: true,
             inspector_width: default_inspector_width(),
+            onboarding_completed: false,
         }
     }
 }

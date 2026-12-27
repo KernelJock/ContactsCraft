@@ -40,46 +40,46 @@
 
 ---
 
-## Milestone 1: Trust, Security Hardening & First-Run Experience (`v0.3`)
+## Milestone 1: Trust, Security Hardening & First-Run Experience *(v0.2.x)*
 
 *Make ContactsCraft rock-solid, self-explanatory, and safe for first-time users before public launch.*
 
 1. **OS Keychain & Database Security Hardening**
-   - Audit credential storage across macOS Keychain, Windows Credential Manager, and Linux Secret Service (`keyring` crate) to ensure zero plaintext token fallbacks, with an encrypted fallback where OS keyrings are unavailable.
-   - Pin `rusqlite >= 0.41` (`libsqlite3-sys >= 0.39.1` / SQLite `>= 3.54.1`) and add optional database-at-rest encryption (SQLCipher).
-   - Expand [SECURITY.md](SECURITY.md) with a concise 1-page **Threat Model** covering token storage, local DB security, and exact outbound network endpoints.
+   - [x] Native OS keyring integration across macOS Keychain, Windows Credential Manager, and Linux Secret Service (`keyring` crate) with automatic legacy `credentials.json` migration and owner-only (`0600`) fallback where OS keyrings are unavailable.
+   - [x] Pin `rusqlite >= 0.44` (`libsqlite3-sys >= 0.41` / SQLite `>= 3.54`) with owner-only (`0600`) database permissions; [ ] optional database-at-rest encryption (SQLCipher).
+   - [x] Expand [SECURITY.md](SECURITY.md) with a concise 1-page **Threat Model** covering token storage, local DB security, and exact outbound network endpoints.
 2. **Guided First-Run Safety Wizard**
-   - Replace passive README tips with a 3-step First-Run Wizard that defaults new accounts to **Download Only**, takes an initial `.vcf` snapshot, previews discovered contacts, and prompts explicitly before enabling **Two-Way Sync**.
+   - [x] 3-step First-Run Wizard that defaults new accounts to **Download Only**, takes an initial `.vcf` snapshot, previews discovered contacts, and prompts explicitly before enabling **Two-Way Sync**.
 3. **Interactive Conflict Resolution & Per-Contact Sync Inspector**
-   - Add a side-by-side **Keep Local / Keep Remote / Pick Field-by-Field** modal when a contact changes on two providers between syncs.
-   - Show per-contact sync health in the inspector (linked providers, last synced ETag/timestamp, read-only flags, and a single-contact re-sync action).
+   - [x] Side-by-side **Keep Local / Keep Remote / Pick Field-by-Field** modal when a contact changes on two providers between syncs.
+   - [x] Per-contact **Sync Health & Sources** card in the inspector (linked providers, status pills, last pushed time, truncated ETag, read-only reason, and single-contact re-sync).
 4. **Repository & Launch Assets**
-   - Update [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md), and [CONTRIBUTING.md](CONTRIBUTING.md) to reflect the pure-Rust workspace layout and retire outdated Python/TypeScript references.
-   - Populate README screenshot slots (light/dark high-DPI screenshots + a 15-second looping GIF of multi-account sync, Dry-Run Preview, and Duplicate Merge).
-   - Update LinkedIn CSV import modal and docs to clarify LinkedIn's current `Connections.csv` export limitations (name + profile URL matching).
+   - [x] Update [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for the pure-Rust workspace layout and retire outdated Python/TypeScript references.
+   - [ ] Populate updated README screenshot slots (light/dark high-DPI screenshots + a 15-second looping GIF of multi-account sync and Duplicate Merge).
+   - [x] Clarify LinkedIn `Connections.csv` export limitations (name + profile URL matching) in docs.
 
 ---
 
-## Milestone 2: Daily-Driver UX, Extended Schema & Popular Needs (`v0.4`)
+## Milestone 2: Daily-Driver UX, Extended Schema & Popular Needs *(v0.2.x — Implemented)*
 
 *High-ROI everyday features that make ContactsCraft a true daily replacement for stock address books, while establishing the extended vCard schema ahead of the CardDAV refactor.*
 
 1. **One-Click Daily-Driver Quick Actions**
-   - Add hover and inspector quick actions: `mailto:`, `tel:`, `sms:`, FaceTime, one-click copy email/phone, open address in Maps, and a zero-config **"Find on LinkedIn"** search deep link.
+   - [x] Hover and inspector quick actions: `mailto:`, `tel:`, `sms:`, FaceTime, one-click copy email/phone, open address in Maps, and a zero-config **"Find on LinkedIn"** search deep link.
 2. **Bulk Edit, Multi-Select Actions & Local Undo/Redo**
-   - Multi-select toolbar to assign/remove groups, normalize phone country codes, set company, or move to Trash in one command.
-   - In-session Undo/Redo (`Cmd+Z` / `Ctrl+Z`) for local edits and merges, complementing 90-day Trash and `.vcf` snapshots.
+   - [x] Multi-select toolbar to assign/remove groups, normalize phone country codes, set company, export selected, or move to Trash in one command.
+   - [x] In-session Undo/Redo (`Cmd+Z` / `Ctrl+Z`, `Cmd+Shift+Z` / `Ctrl+Y`) for local edits and merges, complementing 90-day Trash and `.vcf` snapshots.
 3. **Filtered Export, Print Polish & vCard QR Handoff**
-   - Export any filtered view or group to `.csv` or `.vcf`, plus printable contact lists and mailing label layouts.
-   - One-click **vCard QR Code** modal on any contact for instant desktop-to-phone sharing without a mobile app.
+   - [x] Export any filtered view, group, or selection to `.csv` or `.vcf`, plus printable contact lists and 3-column mailing label sheets (`.html`).
+   - [x] One-click **vCard QR Code** modal on any contact for instant desktop-to-phone sharing without a mobile app.
 4. **Extended Contact Schema & Smart Groups**
-   - Support custom key-value fields, relationships (spouse, assistant, manager), birthdays/anniversaries, nicknames, pronouns, phonetic names, and website/social URLs (preserving provider-unsupported fields locally and via lossless `X-*` round-tripping).
-   - Optional local `.ics` Birthday & Anniversary calendar export.
-   - User-defined **Smart Groups** (saved filter rules such as *"Company = Acme"*, *"Missing Email"*, *"In Google but not iCloud"*).
+   - [x] Custom key-value fields, relationships (spouse, assistant, manager), birthdays/anniversaries, nicknames, pronouns, phonetic names, and website/social URLs (preserved locally and via lossless `X-*` vCard round-tripping).
+   - [x] Local `.ics` Birthday & Anniversary calendar export.
+   - [x] User-defined **Smart Groups** with one-click presets (*"Google, not iCloud"*, *"Has Birthday"*, *"Missing Email"*) and extended field rules.
 
 ---
 
-## Milestone 3: Generic CardDAV Engine, Golden-File Suite & Nextcloud (`v0.5`)
+## Milestone 3: Generic CardDAV Engine, Golden-File Suite & Nextcloud *(Next)*
 
 *Unlock the broader privacy and self-hosted ecosystem with one reusable RFC 6352 engine backed by automated protocol fixtures (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design).*
 
@@ -98,7 +98,7 @@
 
 ---
 
-## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion (`v0.6`)
+## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion
 
 *Guardrail: Store all enriched values in a separate `enrichment_suggestions` SQLite table (`id`, `contact_id`, `field`, `suggested_value`, `source`, `confidence`, `fetched_at`, `status`) and render as inline ghost chips—never mutate synced fields without user approval.*
 
@@ -113,7 +113,7 @@
 
 ---
 
-## Milestone 5: Cross-Platform Packaging, Auto-Updates & Distribution (`v0.7` / `v1.0`)
+## Milestone 5: Cross-Platform Packaging, Auto-Updates & Distribution
 
 1. **Trusted Cross-Platform Installers & Auto-Updater**
    - Signed and notarized macOS `.dmg`, Windows Authenticode code signing (eliminating SmartScreen warnings), Linux **AppImage** and **Flatpak** builds, and an in-app auto-updater wired to GitHub Releases.

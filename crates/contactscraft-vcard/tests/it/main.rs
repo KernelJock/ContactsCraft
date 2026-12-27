@@ -378,3 +378,101 @@ fn linkedin_csv_bom_preamble_url_and_quoted_commas() -> Result<(), Box<dyn std::
     );
     Ok(())
 }
+
+#[test]
+fn extended_schema_vcard_round_trip_ics_and_printable_exports()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_vcard::{
+        ParsedAddress, ParsedContact, ParsedCustomField, ParsedEmail, ParsedPhone, ParsedRelation,
+        ParsedUrl, VcardVersion, parse_vcards, serialize_contact_vcard,
+        write_birthdays_anniversaries_ics, write_mailing_labels_html,
+        write_printable_contact_list_html,
+    };
+
+    let contact = ParsedContact {
+        uid: Some("11111111-2222-4333-8444-555555555555".to_owned()),
+        first_name: "Sora".to_owned(),
+        last_name: "Takahashi".to_owned(),
+        nick_name: Some("So".to_owned()),
+        pronouns: Some("they/them".to_owned()),
+        phonetic_first_name: Some("Soh-rah".to_owned()),
+        phonetic_last_name: Some("Tah-kah-hah-shee".to_owned()),
+        company: Some("Kestrel Labs".to_owned()),
+        title: Some("Staff Engineer".to_owned()),
+        emails: vec![ParsedEmail {
+            label: "Work".to_owned(),
+            email: "sora@example.com".to_owned(),
+        }],
+        phones: vec![ParsedPhone {
+            label: "Mobile".to_owned(),
+            number: "+14155550199".to_owned(),
+            country_code: Some("US".to_owned()),
+        }],
+        addresses: vec![ParsedAddress {
+            label: "Work".to_owned(),
+            street: Some("100 Market St".to_owned()),
+            city: Some("San Francisco".to_owned()),
+            state: Some("CA".to_owned()),
+            zip: Some("94105".to_owned()),
+            country: Some("USA".to_owned()),
+            formatted: None,
+        }],
+        birthday: Some("1991-06-14".to_owned()),
+        anniversary: Some("2020-09-21".to_owned()),
+        urls: vec![ParsedUrl {
+            label: "Website".to_owned(),
+            url: "https://sora.example.com".to_owned(),
+        }],
+        relations: vec![ParsedRelation {
+            relation: "Manager".to_owned(),
+            name: "Elena Rostova".to_owned(),
+        }],
+        custom_fields: vec![ParsedCustomField {
+            label: "Time Zone".to_owned(),
+            value: "America/Los_Angeles".to_owned(),
+        }],
+        extra_vcard_lines: vec![
+            "X-SOCIALPROFILE;TYPE=github:https://github.com/sora-example".to_owned(),
+        ],
+        notes: Some("Synthetic test contact".to_owned()),
+        ..ParsedContact::default()
+    };
+
+    for ver in [VcardVersion::V3_0, VcardVersion::V4_0] {
+        let vcf = serialize_contact_vcard(&contact, ver);
+        let reparsed = parse_vcards(&vcf)?;
+        assert_eq!(reparsed.len(), 1);
+        let back = &reparsed[0];
+        assert_eq!(back.pronouns.as_deref(), Some("they/them"));
+        assert_eq!(back.phonetic_first_name.as_deref(), Some("Soh-rah"));
+        assert_eq!(back.phonetic_last_name.as_deref(), Some("Tah-kah-hah-shee"));
+        assert_eq!(back.anniversary.as_deref(), Some("2020-09-21"));
+        assert_eq!(back.urls.len(), 1);
+        assert_eq!(back.urls[0].url, "https://sora.example.com");
+        assert_eq!(back.relations.len(), 1);
+        assert_eq!(back.relations[0].name, "Elena Rostova");
+        assert_eq!(back.custom_fields.len(), 1);
+        assert_eq!(back.custom_fields[0].label, "Time Zone");
+        assert_eq!(back.custom_fields[0].value, "America/Los_Angeles");
+        assert!(
+            back.extra_vcard_lines
+                .iter()
+                .any(|l| l.contains("X-SOCIALPROFILE"))
+        );
+    }
+
+    let ics = write_birthdays_anniversaries_ics(std::slice::from_ref(&contact));
+    assert!(ics.contains("BEGIN:VCALENDAR"));
+    assert!(ics.contains("DTSTART;VALUE=DATE:19910614"));
+    assert!(ics.contains("DTSTART;VALUE=DATE:20200921"));
+    assert!(ics.contains("RRULE:FREQ=YEARLY"));
+
+    let list_html = write_printable_contact_list_html(std::slice::from_ref(&contact), "Test List");
+    assert!(list_html.contains("Sora Takahashi"));
+    assert!(list_html.contains("Kestrel Labs"));
+
+    let labels_html = write_mailing_labels_html(std::slice::from_ref(&contact));
+    assert!(labels_html.contains("100 Market St"));
+    assert!(labels_html.contains("San Francisco, CA 94105"));
+    Ok(())
+}

@@ -159,6 +159,24 @@ pub fn render_sync_sources(
                     if primary_button(ui, "+ Add Source", palette).clicked() {
                         out.open_modal = Some(ActiveModal::AddAccount);
                     }
+                    if !state.conflicts.is_empty()
+                        && danger_button(
+                            ui,
+                            &format!("Conflicts ({})", state.conflicts.len()),
+                            palette,
+                        )
+                        .clicked()
+                    {
+                        out.open_modal = Some(ActiveModal::ConflictResolution(None));
+                    }
+                    if ui
+                        .button("Setup Wizard")
+                        .on_hover_text("Open the guided first-run safety wizard")
+                        .clicked()
+                    {
+                        state.wizard_step = 0;
+                        out.open_modal = Some(ActiveModal::FirstRunWizard);
+                    }
                     if !state.accounts.is_empty() {
                         if state.sync_running {
                             render_syncing_pill(ui, "Syncing...", palette);
@@ -359,12 +377,16 @@ fn render_import_from_files_section(ui: &mut Ui, palette: &ThemePalette, out: &m
                     out.host_actions.push(HostAction::PickImportFile);
                 }
                 if ui.button("Export CSV").clicked() {
-                    out.host_actions
-                        .push(HostAction::PickExportFile(ExportFormat::Csv));
+                    out.host_actions.push(HostAction::PickExportFile {
+                        format: ExportFormat::Csv,
+                        contact_ids: None,
+                    });
                 }
                 if ui.button("Export vCard").clicked() {
-                    out.host_actions
-                        .push(HostAction::PickExportFile(ExportFormat::Vcf));
+                    out.host_actions.push(HostAction::PickExportFile {
+                        format: ExportFormat::Vcf,
+                        contact_ids: None,
+                    });
                 }
             });
         });

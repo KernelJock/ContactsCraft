@@ -63,6 +63,27 @@ pub struct ParsedPhoto {
     pub media_type: String,
 }
 
+/// Website or social profile URL entry parsed from a vCard `URL` property.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedUrl {
+    pub label: String,
+    pub url: String,
+}
+
+/// Related person entry parsed from vCard `RELATED` / `X-ABRELATEDNAMES`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedRelation {
+    pub relation: String,
+    pub name: String,
+}
+
+/// Custom user-defined key-value field parsed from `X-CONTACTSCRAFT-FIELD`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedCustomField {
+    pub label: String,
+    pub value: String,
+}
+
 /// Parsed contact record returned by vCard or CSV codecs.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ParsedContact {
@@ -70,12 +91,28 @@ pub struct ParsedContact {
     pub first_name: String,
     pub last_name: String,
     pub nick_name: Option<String>,
+    #[serde(default)]
+    pub pronouns: Option<String>,
+    #[serde(default)]
+    pub phonetic_first_name: Option<String>,
+    #[serde(default)]
+    pub phonetic_last_name: Option<String>,
     pub company: Option<String>,
     pub title: Option<String>,
     pub emails: Vec<ParsedEmail>,
     pub phones: Vec<ParsedPhone>,
     pub addresses: Vec<ParsedAddress>,
     pub birthday: Option<String>,
+    #[serde(default)]
+    pub anniversary: Option<String>,
+    #[serde(default)]
+    pub urls: Vec<ParsedUrl>,
+    #[serde(default)]
+    pub relations: Vec<ParsedRelation>,
+    #[serde(default)]
+    pub custom_fields: Vec<ParsedCustomField>,
+    #[serde(default)]
+    pub extra_vcard_lines: Vec<String>,
     pub notes: Option<String>,
     pub groups: Vec<String>,
     pub photo: Option<ParsedPhoto>,

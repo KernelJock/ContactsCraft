@@ -7,7 +7,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use contactscraft_core::{BackupProvider, BackupReason, CanonicalContact, EmailEntry, PhoneEntry};
-use contactscraft_engine::{AutomationRoots, Command, Engine, ExportFormat, FileCredentialStore};
+use contactscraft_engine::{
+    AutomationRoots, Command, DesktopCredentialStore, Engine, ExportFormat,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Parser)]
@@ -31,6 +33,9 @@ struct Cli {
 enum CliExportFormat {
     Vcf,
     Csv,
+    Ics,
+    PrintableHtml,
+    MailingLabelsHtml,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -212,7 +217,7 @@ fn open_engine(
         || base.join("credentials.json"),
         |p| p.join("credentials.json"),
     );
-    let creds = Box::new(FileCredentialStore::new(creds_path));
+    let creds = Box::new(DesktopCredentialStore::open(creds_path));
     Ok(Engine::open(&db_path, backups, roots, creds)?)
 }
 
@@ -303,7 +308,11 @@ fn to_command(sub: Subcommands) -> Result<Option<Command>, Box<dyn std::error::E
             format: match format {
                 CliExportFormat::Vcf => ExportFormat::Vcf,
                 CliExportFormat::Csv => ExportFormat::Csv,
+                CliExportFormat::Ics => ExportFormat::IcsCalendar,
+                CliExportFormat::PrintableHtml => ExportFormat::PrintableListHtml,
+                CliExportFormat::MailingLabelsHtml => ExportFormat::MailingLabelsHtml,
             },
+            contact_ids: None,
         },
         Subcommands::Activity { limit } => Command::ListActivity { limit: Some(limit) },
         Subcommands::Mcp { .. } => return Ok(None),

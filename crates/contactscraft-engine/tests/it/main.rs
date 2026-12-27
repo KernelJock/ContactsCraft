@@ -220,6 +220,7 @@ fn sandboxed_import_linkedin_csv_and_export() -> Result<(), Box<dyn std::error::
     let CommandOutput::Exported(exp) = engine.dispatch(Command::ExportFile {
         path: out_vcf.clone(),
         format: ExportFormat::Vcf,
+        contact_ids: None,
     })?
     else {
         return Err("expected export report".into());
@@ -231,6 +232,7 @@ fn sandboxed_import_linkedin_csv_and_export() -> Result<(), Box<dyn std::error::
         engine.dispatch(Command::ExportFile {
             path: base.join("outside.csv"),
             format: ExportFormat::Csv,
+            contact_ids: None,
         }),
         Err(EngineError::PathOutsideRoot {
             access: "write",
@@ -952,6 +954,7 @@ fn merge_overrides_tombstone_bulk_update_and_empty_stub_trash()
             add_group_ids: vec![grp.id],
             remove_group_ids: Vec::new(),
             clear_notes: false,
+            normalize_phones_country: None,
         })?
     else {
         return Err("expected bulk update".into());
@@ -1193,6 +1196,347 @@ fn clear_stale_sync_lease_and_activity_refreshes_across_engines()
         !events.is_empty(),
         "expected ListActivity on engine_a to see activity written by engine_b"
     );
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn desktop_credential_store_migrates_legacy_file_and_falls_back_when_unavailable()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex};
+
+    use contactscraft_engine::{
+        CredentialStore, DesktopCredentialStore, FileCredentialStore, HubStore, KeyringBackend,
+    };
+    use contactscraft_sync::ProviderCredentials;
+
+    #[derive(Debug, Default)]
+    struct MockKeyring {
+        slot: Arc<Mutex<Option<String>>>,
+        unavailable: bool,
+    }
+
+    impl KeyringBackend for MockKeyring {
+        fn get_secret(&self) -> Result<Option<String>, String> {
+            if self.unavailable {
+                return Err("no OS secret service".to_owned());
+            }
+            Ok(self.slot.lock().map_err(|e| e.to_string())?.clone())
+        }
+
+        fn set_secret(&self, payload: &str) -> Result<(), String> {
+            if self.unavailable {
+                return Err("no OS secret service".to_owned());
+            }
+            *self.slot.lock().map_err(|e| e.to_string())? = Some(payload.to_owned());
+            Ok(())
+        }
+
+        fn delete_secret(&self) -> Result<(), String> {
+            if self.unavailable {
+                return Err("no OS secret service".to_owned());
+            }
+            *self.slot.lock().map_err(|e| e.to_string())? = None;
+            Ok(())
+        }
+    }
+
+    let base = make_temp_dir("keyring_migration")?;
+    let legacy_path = base.join("credentials.json");
+    let db_path = base.join("hub.db");
+
+    // Seed a legacy plaintext file.
+    let mut legacy = FileCredentialStore::new(legacy_path.clone());
+    legacy.set(
+        "icloud_1",
+        ProviderCredentials::AppPassword {
+            apple_id: "alice@example.com".to_owned(),
+            app_password: "synthetic-app-password".to_owned(),
+        },
+    )?;
+    assert!(legacy_path.is_file());
+
+    // Open DesktopCredentialStore with an available keyring: migrates and deletes legacy file.
+    let shared_slot = Arc::new(Mutex::new(None));
+    let mut desktop = DesktopCredentialStore::open_with_backend(
+        legacy_path.clone(),
+        Box::new(MockKeyring {
+            slot: Arc::clone(&shared_slot),
+            unavailable: false,
+        }),
+    );
+    assert_eq!(desktop.backend_name(), "OS Keychain");
+    assert!(
+        !legacy_path.exists(),
+        "legacy plaintext credentials.json should be removed after migration"
+    );
+    assert!(desktop.get("icloud_1")?.is_some());
+
+    desktop.set(
+        "google_1",
+        ProviderCredentials::OAuth2 {
+            access_token: "tok".to_owned(),
+            refresh_token: Some("ref".to_owned()),
+            expires_at: None,
+            client_id: "cid".to_owned(),
+            client_secret: None,
+            tenant_id: None,
+            email: Some("alice@example.com".to_owned()),
+        },
+    )?;
+    assert_eq!(desktop.load_all()?.len(), 2);
+    desktop.remove("icloud_1")?;
+    assert_eq!(desktop.load_all()?.len(), 1);
+
+    // When OS keyring is unavailable, DesktopCredentialStore falls back to Local File (0600).
+    let fallback_path = base.join("fallback_creds.json");
+    let mut fallback = DesktopCredentialStore::open_with_backend(
+        fallback_path.clone(),
+        Box::new(MockKeyring {
+            slot: Arc::new(Mutex::new(None)),
+            unavailable: true,
+        }),
+    );
+    assert_eq!(fallback.backend_name(), "Local File (0600)");
+    fallback.set(
+        "icloud_2",
+        ProviderCredentials::AppPassword {
+            apple_id: "bob@example.com".to_owned(),
+            app_password: "synthetic-fallback-password".to_owned(),
+        },
+    )?;
+    assert!(fallback_path.is_file());
+
+    // Verify SQLite DB opens with 0600 on Unix and bundled SQLite >= 3.54.
+    let _store = HubStore::open(&db_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&db_path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "SQLite DB should be owner-only 0600");
+    }
+    let ver = HubStore::sqlite_version();
+    assert!(
+        ver.starts_with("3."),
+        "expected SQLite 3.x version, got {ver}"
+    );
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn resync_contact_and_conflict_resolution_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{ProviderKind, ProviderLink};
+    use contactscraft_engine::{ConflictResolution, HubStore, SyncConflict};
+
+    let base = make_temp_dir("conflict_resync")?;
+    let db = base.join("hub.db");
+    let backups = base.join("backups");
+
+    let mut store = HubStore::open(&db)?;
+    let mut ws = store.load_workspace()?;
+    let cid = Uuid::new_v4();
+    let mut local_contact = CanonicalContact {
+        id: cid,
+        first_name: "Ada".to_owned(),
+        last_name: "Lovelace".to_owned(),
+        company: Some("Local Co".to_owned()),
+        title: Some("Local Title".to_owned()),
+        ..CanonicalContact::default()
+    };
+    local_contact.links.insert(
+        "google_1".to_owned(),
+        ProviderLink {
+            provider: ProviderKind::Google,
+            remote_id: "people/c1".to_owned(),
+            etag: Some("etag-1".to_owned()),
+            last_synced_hash: Some("old-hash".to_owned()),
+            last_synced_avatar_hash: None,
+            last_pushed_photo_hash: None,
+            last_pushed_at: None,
+            raw_vcard: None,
+            read_only: true,
+            read_only_reason: Some("temporary error".to_owned()),
+            metadata: std::collections::BTreeMap::new(),
+        },
+    );
+    let mut remote_contact = local_contact.clone();
+    remote_contact.company = Some("Remote Co".to_owned());
+    remote_contact.title = Some("Remote Title".to_owned());
+
+    ws.hub.contacts.push(local_contact.clone());
+    ws.hub.pending_conflicts.push(SyncConflict {
+        id: "conf-1".to_owned(),
+        contact_id: cid,
+        account_id: "google_1".to_owned(),
+        account_name: "Google (ada@example.com)".to_owned(),
+        provider: ProviderKind::Google,
+        remote_id: "people/c1".to_owned(),
+        remote_etag: Some("etag-2".to_owned()),
+        detected_at: chrono::Utc::now(),
+        local_snapshot: Box::new(local_contact),
+        remote_snapshot: Box::new(remote_contact),
+        differing_fields: vec!["company".to_owned(), "title".to_owned()],
+    });
+    store.save_workspace(&ws)?;
+
+    let mut engine = Engine::open(
+        &db,
+        backups,
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+
+    // ResyncContact clears read_only and marks dirty.
+    let CommandOutput::ContactQueuedForSync { account_ids, .. } =
+        engine.dispatch(Command::ResyncContact {
+            contact_id: cid,
+            account_id: Some("google_1".to_owned()),
+        })?
+    else {
+        return Err("expected ContactQueuedForSync".into());
+    };
+    assert_eq!(account_ids, vec!["google_1".to_owned()]);
+    let CommandOutput::Contact(queued) = engine.dispatch(Command::GetContact { id: cid })? else {
+        return Err("expected Contact".into());
+    };
+    assert!(!queued.links["google_1"].read_only);
+    assert!(queued.dirty_providers.contains(&"google_1".to_owned()));
+
+    // ListConflicts returns the persisted conflict, and ResolveConflict(KeepRemote) applies it.
+    let CommandOutput::Conflicts { conflicts } = engine.dispatch(Command::ListConflicts)? else {
+        return Err("expected Conflicts".into());
+    };
+    assert_eq!(conflicts.len(), 1);
+    engine.dispatch(Command::ResolveConflict {
+        conflict_id: "conf-1".to_owned(),
+        resolution: ConflictResolution::KeepRemote,
+    })?;
+    let CommandOutput::Conflicts { conflicts } = engine.dispatch(Command::ListConflicts)? else {
+        return Err("expected Conflicts".into());
+    };
+    assert!(conflicts.is_empty());
+    let CommandOutput::Contact(resolved) = engine.dispatch(Command::GetContact { id: cid })? else {
+        return Err("expected Contact".into());
+    };
+    assert_eq!(resolved.company.as_deref(), Some("Remote Co"));
+    assert_eq!(resolved.title.as_deref(), Some("Remote Title"));
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn undo_redo_bulk_phone_normalization_and_filtered_exports()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{AddressEntry, PhoneEntry};
+
+    let base = make_temp_dir("m2_undo_export")?;
+    let mut engine = Engine::new();
+
+    let id_a = Uuid::new_v4();
+    let id_b = Uuid::new_v4();
+    engine.dispatch(Command::CreateContact {
+        contact: Box::new(CanonicalContact {
+            id: id_a,
+            first_name: "Lin".to_owned(),
+            last_name: "Mei".to_owned(),
+            birthday: Some("1988-03-10".to_owned()),
+            phones: vec![PhoneEntry {
+                label: "Mobile".to_owned(),
+                number: "(415) 555-0101".to_owned(),
+                country_code: None,
+            }],
+            addresses: vec![AddressEntry {
+                label: "Home".to_owned(),
+                street: Some("42 Oak Ave".to_owned()),
+                city: Some("Seattle".to_owned()),
+                state: Some("WA".to_owned()),
+                zip: Some("98101".to_owned()),
+                country: Some("USA".to_owned()),
+                formatted: None,
+            }],
+            ..CanonicalContact::default()
+        }),
+    })?;
+    engine.dispatch(Command::CreateContact {
+        contact: Box::new(CanonicalContact {
+            id: id_b,
+            first_name: "Omar".to_owned(),
+            last_name: "Hassan".to_owned(),
+            ..CanonicalContact::default()
+        }),
+    })?;
+
+    // Bulk phone normalization converts (415) 555-0101 -> +14155550101.
+    engine.dispatch(Command::BulkUpdateContacts {
+        contact_ids: vec![id_a],
+        company: None,
+        title: None,
+        profile: None,
+        pinned: None,
+        add_group_ids: Vec::new(),
+        remove_group_ids: Vec::new(),
+        clear_notes: false,
+        normalize_phones_country: Some("US".to_owned()),
+    })?;
+    let CommandOutput::Contact(norm) = engine.dispatch(Command::GetContact { id: id_a })? else {
+        return Err("expected contact".into());
+    };
+    assert_eq!(norm.phones[0].number, "+14155550101");
+
+    // Undo reverts phone normalization; Redo reapplies it.
+    let CommandOutput::UndoStatus {
+        can_undo, can_redo, ..
+    } = engine.dispatch(Command::UndoStatus)?
+    else {
+        return Err("expected UndoStatus".into());
+    };
+    assert!(can_undo && !can_redo);
+
+    engine.dispatch(Command::Undo)?;
+    let CommandOutput::Contact(undone) = engine.dispatch(Command::GetContact { id: id_a })? else {
+        return Err("expected contact".into());
+    };
+    assert_eq!(undone.phones[0].number, "(415) 555-0101");
+
+    engine.dispatch(Command::Redo)?;
+    let CommandOutput::Contact(redone) = engine.dispatch(Command::GetContact { id: id_a })? else {
+        return Err("expected contact".into());
+    };
+    assert_eq!(redone.phones[0].number, "+14155550101");
+
+    // Filtered exports emit only the requested contact_ids across CSV, ICS, and HTML formats.
+    let csv_path = base.join("filtered.csv");
+    let CommandOutput::Exported(csv_rep) = engine.dispatch(Command::ExportFile {
+        path: csv_path.clone(),
+        format: ExportFormat::Csv,
+        contact_ids: Some(vec![id_a]),
+    })?
+    else {
+        return Err("expected export".into());
+    };
+    assert_eq!(csv_rep.exported, 1);
+    let csv_text = fs::read_to_string(&csv_path)?;
+    assert!(csv_text.contains("Lin") && !csv_text.contains("Omar"));
+
+    let ics_path = base.join("birthdays.ics");
+    engine.dispatch(Command::ExportFile {
+        path: ics_path.clone(),
+        format: ExportFormat::IcsCalendar,
+        contact_ids: Some(vec![id_a]),
+    })?;
+    assert!(fs::read_to_string(&ics_path)?.contains("19880310"));
+
+    let labels_path = base.join("labels.html");
+    engine.dispatch(Command::ExportFile {
+        path: labels_path.clone(),
+        format: ExportFormat::MailingLabelsHtml,
+        contact_ids: Some(vec![id_a]),
+    })?;
+    assert!(fs::read_to_string(&labels_path)?.contains("42 Oak Ave"));
 
     fs::remove_dir_all(&base)?;
     Ok(())

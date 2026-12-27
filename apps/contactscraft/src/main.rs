@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use contactscraft_engine::{
-    AppPrefs, Command, Engine, ExportFormat, FileCredentialStore, SettingsLocation, SettingsStore,
-    open_prefs_store,
+    AppPrefs, Command, CredentialStore, DesktopCredentialStore, Engine, ExportFormat, HubStore,
+    SettingsLocation, SettingsStore, open_prefs_store,
 };
 use contactscraft_ui::{ContactsCraftApp, HostAction, RuntimeInfo};
 use eframe::egui::ViewportCommand;
@@ -114,17 +114,35 @@ impl DesktopShell {
                         }
                     }
                 }
-                HostAction::PickExportFile(format) => {
-                    let (label, ext) = match format {
-                        ExportFormat::Vcf => ("vCard", "vcf"),
-                        ExportFormat::Csv => ("CSV", "csv"),
+                HostAction::PickExportFile {
+                    format,
+                    contact_ids,
+                } => {
+                    let (label, ext, default_stem) = match format {
+                        ExportFormat::Vcf => ("vCard", "vcf", "contactscraft-export"),
+                        ExportFormat::Csv => ("CSV", "csv", "contactscraft-export"),
+                        ExportFormat::IcsCalendar => {
+                            ("iCalendar", "ics", "contactscraft-birthdays")
+                        }
+                        ExportFormat::PrintableListHtml => {
+                            ("HTML Print Sheet", "html", "contactscraft-directory")
+                        }
+                        ExportFormat::MailingLabelsHtml => (
+                            "HTML Mailing Labels",
+                            "html",
+                            "contactscraft-mailing-labels",
+                        ),
                     };
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter(label, &[ext])
-                        .set_file_name(format!("contactscraft-export.{ext}"))
+                        .set_file_name(format!("{default_stem}.{ext}"))
                         .save_file()
                     {
-                        match self.app.dispatch(Command::ExportFile { path, format }) {
+                        match self.app.dispatch(Command::ExportFile {
+                            path,
+                            format,
+                            contact_ids,
+                        }) {
                             Ok(contactscraft_engine::CommandOutput::Exported(report)) => {
                                 let msg = format!(
                                     "Exported {} contact(s) to {}",
@@ -372,22 +390,21 @@ fn main() -> ExitCode {
     let m365_oauth_configured =
         contactscraft_ui::AccountDraft::env_oauth_client_id(contactscraft_core::ProviderKind::M365)
             .is_some();
+    let creds = DesktopCredentialStore::open(creds_path.clone());
+    let creds_backend = creds.backend_name();
     logging::log_info(&format!(
-        "Starting ContactsCraft v{} (db={}, backup_dir={}, log={}, google_oauth_env={}, m365_oauth_env={})",
+        "Starting ContactsCraft v{} (db={}, sqlite={}, creds_backend={}, backup_dir={}, log={}, google_oauth_env={}, m365_oauth_env={})",
         env!("CARGO_PKG_VERSION"),
         db_path.display(),
+        HubStore::sqlite_version(),
+        creds_backend,
         backup_dir.display(),
         log_path.display(),
         google_oauth_configured,
         m365_oauth_configured
     ));
 
-    let mut engine = match Engine::open(
-        &db_path,
-        backup_dir.clone(),
-        None,
-        Box::new(FileCredentialStore::new(creds_path.clone())),
-    ) {
+    let mut engine = match Engine::open(&db_path, backup_dir.clone(), None, Box::new(creds)) {
         Ok(e) => e,
         Err(err) => {
             logging::log_error(&format!("contactscraft failed to open store: {err}"));
@@ -416,6 +433,12 @@ fn main() -> ExitCode {
             let prefs_store = open_prefs_store(SettingsLocation::Auto);
             let mut app = ContactsCraftApp::new(engine);
             app.apply_prefs(prefs_store.get());
+            if !app.ui_state().onboarding_completed
+                && app.ui_state().accounts.is_empty()
+                && app.ui_state().contacts.is_empty()
+            {
+                app.ui_state_mut().active_modal = contactscraft_ui::ActiveModal::FirstRunWizard;
+            }
             let bg_sync =
                 BackgroundSyncHandle::spawn(db_path, backup_dir, creds_path, cc.egui_ctx.clone());
             let tray = DesktopTray::try_new();
