@@ -535,3 +535,48 @@ pub async fn fetch_oauth_email(
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
+
+/// Query GitHub Releases (`releases/latest`) for `repo` (e.g. `"KernelJock/ContactsCraft"`),
+/// returning `(tag_name, html_url)`.
+pub async fn fetch_latest_github_release(
+    repo: &str,
+    user_agent: &str,
+) -> Result<(String, String), SyncError> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent(user_agent)
+        .build()
+        .map_err(|e| SyncError::Http(format!("failed building HTTP client: {e}")))?;
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| SyncError::Http(format!("update check failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(SyncError::Http(format!(
+            "GitHub returned HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| SyncError::Http(format!("invalid release response: {e}")))?;
+    let tag = body
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| SyncError::Http("release tag_name missing".to_owned()))?
+        .to_owned();
+    let html_url = body
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
+    Ok((tag, html_url))
+}

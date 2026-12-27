@@ -134,7 +134,13 @@ fn to_color32(rgba: Rgba) -> Color32 {
     craft_ui::style::rgba_color(rgba)
 }
 
-/// Semibold `egui::FontId` backed by `craft_ui`'s embedded Inter SemiBold face.
+/// Medium-weight (500) `egui::FontId` for crisp buttons, nav items, and tabs.
+#[must_use]
+pub fn medium_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
+
+/// Semibold (600) `egui::FontId` backed by `craft_ui`'s font stack.
 #[must_use]
 pub fn semibold_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(craft_ui::fonts::SEMIBOLD.into()))
@@ -146,6 +152,7 @@ pub fn install_fonts(ctx: &egui::Context, font: UiFont) {
     emoji.monochrome = craft_ui::fonts::noto_emoji();
     craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts)
         .interface_font(font.as_interface_font())
+        .family(craft_ui::fonts::Family::named("medium").weight(500))
         .family(craft_ui::fonts::Family::named(craft_ui::fonts::SEMIBOLD).weight(600))
         .emoji(emoji)
         .install(ctx);
@@ -322,10 +329,10 @@ pub fn apply_theme(
         Mode::Dark => Visuals::dark(),
     };
 
-    let rounding = CornerRadius::same(4);
+    let rounding = CornerRadius::same(6);
     visuals.window_fill = palette.raised;
     visuals.window_stroke = Stroke::new(1.0, palette.border);
-    visuals.window_corner_radius = CornerRadius::same(6);
+    visuals.window_corner_radius = CornerRadius::same(10);
     visuals.window_shadow = Shadow {
         offset: [0, 8],
         blur: 24,
@@ -379,9 +386,9 @@ pub fn apply_theme(
 
     ctx.all_styles_mut(|style| {
         style.visuals = visuals.clone();
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 5.0);
-        style.spacing.window_margin = Margin::same(16);
+        style.spacing.item_spacing = Vec2::new(8.0, 7.0);
+        style.spacing.button_padding = Vec2::new(12.0, 6.0);
+        style.spacing.window_margin = Margin::same(18);
         style.spacing.menu_margin = Margin::same(8);
         style.spacing.indent = 16.0;
         style.spacing.interact_size = Vec2::new(36.0, 28.0);
@@ -393,27 +400,27 @@ pub fn apply_theme(
             .insert(TextStyle::Heading, semibold_font(18.0));
         style
             .text_styles
-            .insert(TextStyle::Body, FontId::proportional(13.0));
+            .insert(TextStyle::Body, FontId::proportional(13.5));
         style
             .text_styles
-            .insert(TextStyle::Button, semibold_font(12.5));
+            .insert(TextStyle::Button, medium_font(12.5));
         style
             .text_styles
             .insert(TextStyle::Small, FontId::proportional(12.0));
         style
             .text_styles
-            .insert(TextStyle::Monospace, FontId::monospace(12.5));
+            .insert(TextStyle::Monospace, FontId::monospace(12.0));
     });
 
     palette
 }
 
-/// Elevated card container frame with crisp ArtCraft 6px corners and hairline border.
+/// Elevated card container frame with clean 10px corners and hairline border.
 pub fn card_frame(palette: &ThemePalette) -> egui::Frame {
     egui::Frame::NONE
         .fill(palette.raised)
         .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(16))
 }
 
@@ -422,37 +429,53 @@ pub fn subtle_card_frame(palette: &ThemePalette) -> egui::Frame {
     egui::Frame::NONE
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(12))
 }
 
-/// Render a primary ContactsCraft Blue CTA button with crisp 4px Craft geometry.
+/// Render a primary ContactsCraft Blue CTA button.
 pub fn primary_button(ui: &mut Ui, label: &str, palette: &ThemePalette) -> egui::Response {
     ui.add(
         egui::Button::new(
             RichText::new(label)
-                .font(semibold_font(12.0))
+                .font(medium_font(12.5))
                 .color(palette.on_accent),
         )
         .fill(palette.accent)
         .stroke(Stroke::new(1.0, palette.accent))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(7))
         .min_size(Vec2::new(0.0, 30.0)),
     )
 }
 
-/// Render a danger-tinted action button with crisp 4px Craft geometry.
+/// Render a rose-pink GitHub Sponsors pill button matching the website header.
+pub fn sponsor_pill_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let rose = Color32::from_rgb(190, 24, 93);
+    ui.add(
+        egui::Button::new(
+            RichText::new(format!("♥ {label}"))
+                .font(semibold_font(12.0))
+                .color(Color32::WHITE),
+        )
+        .fill(rose)
+        .stroke(Stroke::new(1.0, rose))
+        .corner_radius(CornerRadius::same(15))
+        .min_size(Vec2::new(0.0, 30.0)),
+    )
+}
+
+/// Render a danger-tinted action button.
 pub fn danger_button(ui: &mut Ui, label: &str, palette: &ThemePalette) -> egui::Response {
     ui.add(
         egui::Button::new(
             RichText::new(label)
-                .font(semibold_font(12.0))
+                .font(medium_font(12.5))
                 .color(palette.bad),
         )
         .fill(palette.bad_soft)
         .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(CornerRadius::same(4))
-        .min_size(Vec2::new(0.0, 28.0)),
+        .corner_radius(CornerRadius::same(7))
+        .min_size(Vec2::new(0.0, 30.0)),
     )
 }
 

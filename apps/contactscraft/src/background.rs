@@ -14,7 +14,7 @@ use contactscraft_engine::{
 use contactscraft_sync::{
     LoopbackOAuthListener, PkcePair, ProviderCredentials, TokenExchangeParams,
     build_google_auth_url, build_m365_auth_url, build_oauth_http_client, exchange_oauth_code,
-    fetch_oauth_email, oauth_token_url,
+    fetch_latest_github_release, fetch_oauth_email, oauth_token_url,
 };
 
 /// Parameters to run an interactive PKCE browser OAuth2 sign-in flow.
@@ -35,6 +35,7 @@ pub enum BackgroundSyncCommand {
         force: bool,
     },
     StartOAuth(OAuthStartParams),
+    CheckForUpdates,
     Shutdown,
 }
 
@@ -48,6 +49,7 @@ pub enum BackgroundSyncEvent {
         threshold: usize,
         provider: Option<String>,
     },
+    UpdateCheckFinished(Result<(String, String), String>),
     Error(String),
     OpenUrl(String),
     OAuthCompleted {
@@ -141,6 +143,19 @@ impl BackgroundSyncHandle {
                             run_sync_once(&ctx, provider, force);
                             last_auto_sync = Some(Utc::now());
                         }
+                        Ok(BackgroundSyncCommand::CheckForUpdates) => {
+                            let res = rt
+                                .block_on(fetch_latest_github_release(
+                                    "KernelJock/ContactsCraft",
+                                    concat!("ContactsCraft/", env!("CARGO_PKG_VERSION")),
+                                ))
+                                .map_err(|e| e.to_string());
+                            emit_event(
+                                &evt_tx,
+                                &egui_ctx,
+                                BackgroundSyncEvent::UpdateCheckFinished(res),
+                            );
+                        }
                         Ok(BackgroundSyncCommand::StartOAuth(params)) => {
                             let oauth_db_path = db_path.clone();
                             let oauth_backup_dir = backup_dir.clone();
@@ -213,6 +228,11 @@ impl BackgroundSyncHandle {
     /// Start an interactive browser OAuth2 PKCE sign-in flow on the background runtime.
     pub fn start_oauth(&self, params: OAuthStartParams) {
         let _ = self.tx.send(BackgroundSyncCommand::StartOAuth(params));
+    }
+
+    /// Check GitHub Releases for a newer version of ContactsCraft.
+    pub fn check_for_updates(&self) {
+        let _ = self.tx.send(BackgroundSyncCommand::CheckForUpdates);
     }
 
     /// Poll all pending background sync events without blocking the UI thread.

@@ -2641,20 +2641,16 @@ fn render_add_direction_cards(ui: &mut Ui, direction: &mut SyncDirection, palett
     );
     ui.add_space(4.0);
     let modes = [
-        (
-            SyncDirection::TwoWay,
-            "Two-Way",
-            "Mirror edits in both directions",
-        ),
+        (SyncDirection::TwoWay, "Two-Way", "Keep both sides in sync"),
         (
             SyncDirection::PullOnly,
             "Download Only",
-            "Read into ContactsCraft only",
+            "Pull into ContactsCraft",
         ),
         (
             SyncDirection::PushOnly,
             "Upload Only",
-            "Push hub edits out only",
+            "Push from ContactsCraft",
         ),
     ];
     ui.columns(3, |cols| {
@@ -2670,14 +2666,14 @@ fn render_add_direction_cards(ui: &mut Ui, direction: &mut SyncDirection, palett
             } else {
                 egui::Stroke::new(1.0, palette.border)
             };
-            let resp =
-                egui::Frame::NONE
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(&mut cols[idx], |ui| {
-                        ui.set_min_width(ui.available_width());
+            let resp = egui::Frame::NONE
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(&mut cols[idx], |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
                         ui.label(RichText::new(title).font(semibold_font(12.0)).color(
                             if selected {
                                 palette.accent_text
@@ -2685,10 +2681,12 @@ fn render_add_direction_cards(ui: &mut Ui, direction: &mut SyncDirection, palett
                                 palette.text
                             },
                         ));
+                        ui.add_space(2.0);
                         ui.label(RichText::new(hint).small().color(palette.text_muted));
-                    })
-                    .response
-                    .interact(egui::Sense::click());
+                    });
+                })
+                .response
+                .interact(egui::Sense::click());
             resp.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
             });
@@ -3758,6 +3756,16 @@ fn render_help_safety_tab(ui: &mut Ui, palette: &ThemePalette) {
 
 const GITHUB_SPONSORS_URL: &str = "https://github.com/sponsors/KernelJock";
 const GITHUB_REPO_URL: &str = "https://github.com/KernelJock/ContactsCraft";
+const WEBSITE_URL: &str = "https://contactscraft.app";
+
+fn display_platform_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    }
+}
 
 fn render_about_support_card(
     ui: &mut Ui,
@@ -3767,12 +3775,22 @@ fn render_about_support_card(
 ) {
     card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new(catalog.tr("Support ContactsCraft"))
-                .font(semibold_font(12.5))
-                .color(palette.text),
-        );
-        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(catalog.tr("Support ContactsCraft"))
+                    .font(semibold_font(13.0))
+                    .color(palette.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::theme::sponsor_pill_button(ui, catalog.tr("Sponsor"))
+                    .on_hover_text(GITHUB_SPONSORS_URL)
+                    .clicked()
+                {
+                    ctx.open_url(egui::OpenUrl::new_tab(GITHUB_SPONSORS_URL));
+                }
+            });
+        });
+        ui.add_space(4.0);
         ui.label(
             RichText::new(
                 "ContactsCraft is free and open-source with no subscriptions or paywalls. Sponsoring on GitHub helps fund code signing, maintenance, and cross-platform releases.",
@@ -3780,13 +3798,14 @@ fn render_about_support_card(
             .small()
             .color(palette.text_muted),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if primary_button(ui, catalog.tr("Sponsor on GitHub"), palette)
-                .on_hover_text(GITHUB_SPONSORS_URL)
+            if ui
+                .button(catalog.tr("Website"))
+                .on_hover_text(WEBSITE_URL)
                 .clicked()
             {
-                ctx.open_url(egui::OpenUrl::new_tab(GITHUB_SPONSORS_URL));
+                ctx.open_url(egui::OpenUrl::new_tab(WEBSITE_URL));
             }
             if ui
                 .button(catalog.tr("GitHub Repository"))
@@ -3807,47 +3826,102 @@ fn render_help_about_tab(
     palette: &ThemePalette,
     out: &mut ModalOutput,
 ) {
-    ui.columns(2, |cols| {
-        subtle_card_frame(palette).show(&mut cols[0], |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("VERSION")
-                    .font(semibold_font(10.0))
-                    .color(palette.text_muted),
+    card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("ContactsCraft v{}", env!("CARGO_PKG_VERSION")))
+                        .font(semibold_font(15.0))
+                        .color(palette.text),
+                );
+                ui.add_space(2.0);
+                match &state.update_check {
+                    crate::state::UpdateCheckState::Idle => {
+                        ui.label(
+                            RichText::new("Check GitHub Releases for newer versions.")
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                    }
+                    crate::state::UpdateCheckState::Checking => {
+                        ui.label(
+                            RichText::new("Checking for updates...")
+                                .small()
+                                .color(palette.accent_text),
+                        );
+                    }
+                    crate::state::UpdateCheckState::UpToDate { latest } => {
+                        ui.label(
+                            RichText::new(format!("You're up to date ({latest})."))
+                                .small()
+                                .color(palette.good),
+                        );
+                    }
+                    crate::state::UpdateCheckState::UpdateAvailable { latest, .. } => {
+                        ui.label(
+                            RichText::new(format!("New version available: {latest}"))
+                                .font(semibold_font(12.0))
+                                .color(palette.accent_text),
+                        );
+                    }
+                    crate::state::UpdateCheckState::Failed(err) => {
+                        ui.label(
+                            RichText::new(format!("Update check failed: {err}"))
+                                .small()
+                                .color(palette.bad),
+                        );
+                    }
+                }
+            });
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| match &state.update_check {
+                    crate::state::UpdateCheckState::UpdateAvailable { url, .. } => {
+                        let download_url = url.clone();
+                        if primary_button(ui, catalog.tr("Download Update"), palette)
+                            .on_hover_text(&download_url)
+                            .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(download_url));
+                        }
+                    }
+                    crate::state::UpdateCheckState::Checking => {
+                        ui.add_enabled(false, egui::Button::new("Checking..."));
+                    }
+                    _ => {
+                        if ui.button(catalog.tr("Check for Updates")).clicked() {
+                            out.host_actions.push(HostAction::CheckForUpdates);
+                        }
+                    }
+                },
             );
-            ui.label(
-                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).font(semibold_font(14.0)),
-            );
-        });
-        subtle_card_frame(palette).show(&mut cols[1], |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("PLATFORM")
-                    .font(semibold_font(10.0))
-                    .color(palette.text_muted),
-            );
-            ui.label(RichText::new(std::env::consts::OS).font(semibold_font(14.0)));
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+
     ui.columns(2, |cols| {
         subtle_card_frame(palette).show(&mut cols[0], |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("LICENSE")
-                    .font(semibold_font(10.0))
-                    .color(palette.text_muted),
-            );
-            ui.label(RichText::new("MIT OR Apache-2.0").font(semibold_font(14.0)));
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                ui.label(
+                    RichText::new("PLATFORM")
+                        .font(semibold_font(10.0))
+                        .color(palette.text_muted),
+                );
+                ui.label(RichText::new(display_platform_name()).font(semibold_font(13.5)));
+            });
         });
         subtle_card_frame(palette).show(&mut cols[1], |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("PRIVACY")
-                    .font(semibold_font(10.0))
-                    .color(palette.text_muted),
-            );
-            ui.label(RichText::new("Local-only · No telemetry").font(semibold_font(14.0)));
+            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                ui.label(
+                    RichText::new("LICENSE")
+                        .font(semibold_font(10.0))
+                        .color(palette.text_muted),
+                );
+                ui.label(RichText::new("MIT / Apache-2.0").font(semibold_font(13.5)));
+            });
         });
     });
     ui.add_space(8.0);

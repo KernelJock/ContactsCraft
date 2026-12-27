@@ -356,6 +356,23 @@ pub enum HostAction {
     PickContactPhoto(Uuid),
     OpenDataFolder,
     OpenLogsFolder,
+    CheckForUpdates,
+}
+
+/// Live status of the Help → About version update check.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateCheckState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        latest: String,
+    },
+    UpdateAvailable {
+        latest: String,
+        url: String,
+    },
+    Failed(String),
 }
 
 /// Host runtime metadata shown in the `Runtime & folders` diagnostics card.
@@ -981,6 +998,7 @@ pub struct UiState {
     pub diagnostics_copied: bool,
     pub force_sync_checked: bool,
     pub mass_delete_sync_block: Option<MassDeletionSyncBlock>,
+    pub update_check: UpdateCheckState,
     pub confirm_override_checked: bool,
     pub smart_fill_input: String,
     pub smart_fill_result: Option<SignatureReport>,
@@ -1067,6 +1085,7 @@ impl Default for UiState {
             diagnostics_copied: false,
             force_sync_checked: false,
             mass_delete_sync_block: None,
+            update_check: UpdateCheckState::Idle,
             confirm_override_checked: false,
             smart_fill_input: String::new(),
             smart_fill_result: None,

@@ -968,5 +968,22 @@ fn mass_deletion_sync_guard_opens_dry_run_modal_and_bulk_delete_warns_multi_acco
     let ids: Vec<Uuid> = app.ui_state().contacts.iter().map(|c| c.id).collect();
     app.open_modal(ActiveModal::Confirm(ConfirmAction::BulkDelete { ids }));
     render_at_size(&ctx, &mut app, 1240.0, 780.0);
+
+    // About version check semver comparison & state transitions.
+    assert!(contactscraft_ui::app::is_newer_semver("0.3.0", "v0.3.1"));
+    assert!(contactscraft_ui::app::is_newer_semver("0.3.0", "v1.0.0"));
+    assert!(!contactscraft_ui::app::is_newer_semver("0.3.0", "v0.3.0"));
+    assert!(!contactscraft_ui::app::is_newer_semver("0.3.0", "v0.2.9"));
+    app.set_update_check_result(Ok((
+        "v99.0.0".to_owned(),
+        "https://github.com/KernelJock/ContactsCraft/releases/tag/v99.0.0".to_owned(),
+    )));
+    assert!(matches!(
+        app.ui_state().update_check,
+        contactscraft_ui::state::UpdateCheckState::UpdateAvailable { .. }
+    ));
+    app.ui_state_mut().help_tab = contactscraft_ui::state::HelpTab::About;
+    app.open_modal(ActiveModal::Help);
+    render_at_size(&ctx, &mut app, 1240.0, 780.0);
     Ok(())
 }

@@ -214,6 +214,10 @@ impl DesktopShell {
                         self.app.notify(err);
                     }
                 }
+                HostAction::CheckForUpdates => {
+                    self.app.set_update_check_checking();
+                    self.bg_sync.check_for_updates();
+                }
             }
         }
     }
@@ -278,6 +282,9 @@ impl DesktopShell {
                     self.app.notify(format!(
                         "Sync paused: {planned} deletions exceed safety limit of {threshold}"
                     ));
+                }
+                BackgroundSyncEvent::UpdateCheckFinished(result) => {
+                    self.app.set_update_check_result(result);
                 }
                 BackgroundSyncEvent::Error(err) => {
                     self.app.set_syncing_target(None);

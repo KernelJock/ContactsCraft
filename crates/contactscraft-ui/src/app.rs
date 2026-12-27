@@ -374,6 +374,29 @@ impl ContactsCraftApp {
         self.open_modal(ActiveModal::SmartFill);
     }
 
+    /// Mark the About version check as actively querying GitHub Releases.
+    pub fn set_update_check_checking(&mut self) {
+        self.state.update_check = crate::state::UpdateCheckState::Checking;
+    }
+
+    /// Apply the result of a background GitHub Releases version check.
+    pub fn set_update_check_result(&mut self, result: Result<(String, String), String>) {
+        self.state.update_check = match result {
+            Ok((latest_tag, url)) => {
+                let current = env!("CARGO_PKG_VERSION");
+                if is_newer_semver(current, &latest_tag) {
+                    crate::state::UpdateCheckState::UpdateAvailable {
+                        latest: latest_tag,
+                        url,
+                    }
+                } else {
+                    crate::state::UpdateCheckState::UpToDate { latest: latest_tag }
+                }
+            }
+            Err(err) => crate::state::UpdateCheckState::Failed(err),
+        };
+    }
+
     /// Open the Dry-Run Preview modal in mass-deletion guard mode after a sync is paused.
     pub fn open_mass_deletion_sync_guard(
         &mut self,
@@ -994,5 +1017,23 @@ impl ContactsCraftApp {
 
         // Bottom-right ArtCraft-style toast notifications.
         self.render_toasts(&ctx, &palette);
+    }
+}
+
+/// Return `true` if `latest` (e.g. `"v0.4.0"`) is strictly newer than `current` (e.g. `"0.3.0"`).
+#[must_use]
+pub fn is_newer_semver(current: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+        let core = s.trim().trim_start_matches(['v', 'V']);
+        let base = core.split(['-', '+']).next().unwrap_or(core);
+        let mut parts = base.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+        Some((major, minor, patch))
+    };
+    match (parse(current), parse(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
     }
 }

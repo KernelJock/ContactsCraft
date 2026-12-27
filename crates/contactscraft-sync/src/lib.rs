@@ -27,7 +27,7 @@ pub use m365::{
 pub use oauth::{
     LoopbackOAuthListener, PkcePair, TokenExchangeParams, build_google_auth_url,
     build_m365_auth_url, build_oauth_http_client, build_sync_http_client, exchange_oauth_code,
-    fetch_oauth_email, oauth_token_url, refresh_oauth_token,
+    fetch_latest_github_release, fetch_oauth_email, oauth_token_url, refresh_oauth_token,
 };
 pub use photo::{
     ICLOUD_MAX_PHOTO_BYTES, M365_JPEG_QUALITY, M365_MAX_PHOTO_DIMENSION, compute_photo_sha256,
