@@ -224,6 +224,27 @@ code {
   font-weight: 600;
 }
 
+.nav-links a.nav-sponsor {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.85rem;
+  border-radius: 999px;
+  background: #be185d;
+  color: #ffffff;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.2;
+  box-shadow: var(--shadow-sm);
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+
+.nav-links a.nav-sponsor:hover {
+  background: #9d174d;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
 /* Buttons */
 
 .button-row {
