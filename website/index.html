@@ -19,7 +19,7 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="index.html" aria-label="ContactsCraft Home">
-        <img src="assets/contactscraft.svg" alt="" width="34" height="34" />
+        <img src="assets/contactscraft.svg" alt="" width="28" height="28" />
         <span>ContactsCraft</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
@@ -41,8 +41,8 @@
           class="hero-icon"
           src="assets/contactscraft.svg"
           alt="ContactsCraft application icon"
-          width="80"
-          height="80"
+          width="56"
+          height="56"
         />
         <p class="hero-eyebrow">Free &amp; Open-Source &middot; Native Rust Desktop App</p>
         <h1>Stop juggling scattered address books. Unify your contacts in one clean, private hub.</h1>
@@ -88,7 +88,14 @@
 
         <div class="screenshot-grid">
           <figure class="screenshot-card">
-            <a href="assets/contacts-workspace.png">
+            <button
+              type="button"
+              class="screenshot-trigger"
+              data-lightbox-src="assets/contacts-workspace.png"
+              data-lightbox-title="Unified Contacts &amp; Inspector"
+              data-lightbox-caption="Filter across accounts, Smart Filters, and Groups &amp; Lists, with inline editing and clear per-provider source badges."
+              aria-label="Enlarge screenshot: Unified Contacts and Inspector"
+            >
               <img
                 src="assets/contacts-workspace.png"
                 alt="ContactsCraft unified contacts workspace showing Smart Filters, Groups and Lists, contact table, and right-hand contact inspector with Google and iCloud source badges"
@@ -96,7 +103,8 @@
                 height="903"
                 loading="lazy"
               />
-            </a>
+              <span class="screenshot-cue" aria-hidden="true">Click to enlarge</span>
+            </button>
             <figcaption>
               <strong>Unified Contacts &amp; Inspector</strong>
               <span>
@@ -107,7 +115,14 @@
           </figure>
 
           <figure class="screenshot-card">
-            <a href="assets/merge-and-fix.png">
+            <button
+              type="button"
+              class="screenshot-trigger"
+              data-lightbox-src="assets/merge-and-fix.png"
+              data-lightbox-title="Side-by-Side Merge &amp; Fix"
+              data-lightbox-caption="Compare look-alike duplicates across Google, Microsoft 365, and iCloud, pick winning fields, and preview the merged card before applying."
+              aria-label="Enlarge screenshot: Side-by-Side Merge and Fix"
+            >
               <img
                 src="assets/merge-and-fix.png"
                 alt="ContactsCraft Merge and Fix dialog comparing duplicate contacts across Google, iCloud, and Microsoft 365 with field-level selection and live merged preview"
@@ -115,7 +130,8 @@
                 height="903"
                 loading="lazy"
               />
-            </a>
+              <span class="screenshot-cue" aria-hidden="true">Click to enlarge</span>
+            </button>
             <figcaption>
               <strong>Side-by-Side Merge &amp; Fix</strong>
               <span>
@@ -326,7 +342,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <div class="footer-brand">
-        <img src="assets/contactscraft.svg" alt="" width="24" height="24" />
+        <img src="assets/contactscraft.svg" alt="" width="20" height="20" />
         <strong>ContactsCraft</strong>
         <span>&middot; Open-Source (MIT / Apache-2.0)</span>
       </div>
@@ -347,5 +363,66 @@
       </p>
     </div>
   </footer>
+
+  <dialog id="screenshot-lightbox" class="lightbox" aria-labelledby="lightbox-title">
+    <div class="lightbox-shell">
+      <div class="lightbox-header">
+        <h3 id="lightbox-title" class="lightbox-title"></h3>
+        <button
+          type="button"
+          class="lightbox-close"
+          id="lightbox-close"
+          aria-label="Close enlarged screenshot"
+        >
+          &times;
+        </button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-image" alt="" />
+      </div>
+      <p id="lightbox-caption" class="lightbox-caption"></p>
+    </div>
+  </dialog>
+
+  <script>
+    (() => {
+      const dialog = document.getElementById("screenshot-lightbox");
+      const closeBtn = document.getElementById("lightbox-close");
+      const imgEl = document.getElementById("lightbox-image");
+      const titleEl = document.getElementById("lightbox-title");
+      const captionEl = document.getElementById("lightbox-caption");
+      if (!dialog || !closeBtn || !imgEl || !titleEl || !captionEl) return;
+
+      let lastTrigger = null;
+
+      document.querySelectorAll(".screenshot-trigger").forEach((trigger) => {
+        trigger.addEventListener("click", () => {
+          const thumb = trigger.querySelector("img");
+          lastTrigger = trigger;
+          imgEl.src = trigger.dataset.lightboxSrc || "";
+          imgEl.alt = thumb ? thumb.alt : "";
+          titleEl.textContent = trigger.dataset.lightboxTitle || "";
+          captionEl.textContent = trigger.dataset.lightboxCaption || "";
+          dialog.showModal();
+          closeBtn.focus();
+        });
+      });
+
+      closeBtn.addEventListener("click", () => dialog.close());
+
+      dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) {
+          dialog.close();
+        }
+      });
+
+      dialog.addEventListener("close", () => {
+        if (lastTrigger) {
+          lastTrigger.focus();
+          lastTrigger = null;
+        }
+      });
+    })();
+  </script>
 </body>
 </html>
