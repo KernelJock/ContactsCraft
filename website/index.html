@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ContactsCraft — Local-First Contact Manager &amp; Multi-Provider Sync Hub</title>
+  <meta
+    name="description"
+    content="ContactsCraft is a free, open-source, local-first contact manager and multi-provider sync hub for Google Contacts, Microsoft 365, Apple iCloud, and macOS Contacts."
+  />
+  <link rel="icon" type="image/svg+xml" href="assets/contactscraft.svg" />
+  <link rel="icon" href="favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="assets/contactscraft.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ContactsCraft Home">
+        <img src="assets/contactscraft.svg" alt="" width="34" height="34" />
+        <span>ContactsCraft</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#providers">Providers</a>
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/StackedLogicJock/ContactsCraft">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="hero">
+      <div class="container">
+        <img
+          class="hero-icon"
+          src="assets/contactscraft.svg"
+          alt="ContactsCraft application icon"
+          width="80"
+          height="80"
+        />
+        <p class="hero-eyebrow">Free &amp; Open-Source &middot; Native Rust Desktop App</p>
+        <h1>Stop juggling scattered address books. Unify your contacts in one clean, private hub.</h1>
+        <p class="hero-subtitle">
+          <strong>ContactsCraft</strong> is a free, open-source, local-first contact manager and
+          multi-provider sync hub for <strong>Google Contacts</strong>,
+          <strong>Microsoft 365 / Outlook.com</strong>, <strong>Apple iCloud</strong>, and
+          <strong>Local macOS Contacts</strong> &mdash; with no subscriptions, no cloud relays,
+          and no vendor lock-in.
+        </p>
+        <div class="button-row button-row--center">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/StackedLogicJock/ContactsCraft/releases/latest"
+          >
+            Download Latest Release
+          </a>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/StackedLogicJock/ContactsCraft"
+          >
+            View on GitHub
+          </a>
+        </div>
+        <ul class="trust-list" aria-label="Key highlights">
+          <li>100% Local-First (Zero Cloud Relays)</li>
+          <li>MIT / Apache-2.0 Licensed</li>
+          <li>macOS, Windows &amp; Linux</li>
+          <li>Automatic .vcf Backups</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="providers" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Your whole network, unified &amp; always in sync</h2>
+          <p>
+            Connect up to 5 accounts per cloud provider plus your local macOS address book,
+            with per-account <strong>Two-Way</strong>, <strong>Download Only</strong>, or
+            <strong>Upload Only</strong> sync control.
+          </p>
+        </div>
+
+        <div class="grid grid-4">
+          <article class="card">
+            <span class="badge">Google People API</span>
+            <h3>Google Contacts</h3>
+            <p>
+              Direct browser sign-in to sync contacts, photos, and labels across up to 5 Google
+              accounts directly between your device and Google.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge">Microsoft Graph API</span>
+            <h3>Microsoft 365 &amp; Outlook.com</h3>
+            <p>
+              Direct browser sign-in to keep contacts, photos, and categories synchronized across
+              up to 5 work or personal Microsoft accounts.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge">CardDAV</span>
+            <h3>Apple iCloud</h3>
+            <p>
+              Direct CardDAV sync using an app-specific password with full support for photos,
+              groups, and multi-account connections.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge">Contacts.framework</span>
+            <h3>Local macOS Contacts</h3>
+            <p>
+              Native macOS integration that targets primary iCloud or On My Mac containers while
+              skipping mirrored cloud accounts automatically.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section section--alt">
+      <div class="container">
+        <div class="section-header">
+          <h2>Built for privacy, safety, and everyday speed</h2>
+          <p>
+            Everything runs directly on your machine in pure Rust with local SQLite storage and
+            OS keyring credentials.
+          </p>
+        </div>
+
+        <div class="grid grid-3">
+          <article class="card">
+            <h3>Work, Personal &amp; Shared Isolation</h3>
+            <p>
+              Tag accounts and contacts as Work, Personal, or Shared, and scope syncs to specific
+              Groups &amp; Lists so work directories never mix into personal address books.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Deduplication &amp; Hygiene Fixes</h3>
+            <p>
+              Detect exact and look-alike duplicates, preview merged cards side-by-side, batch-merge
+              exact matches, and clean up inconsistent formatting in one view.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Automatic Backups &amp; 90-Day Trash</h3>
+            <p>
+              Every sync, merge, and bulk edit saves automatic per-source and unified
+              <code>.vcf</code> snapshots with Grandfather&ndash;Father&ndash;Son retention,
+              mass-deletion guards (<code>&gt; 25</code>), and 90-day Trash recovery.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Inline Editing, Bulk Updates &amp; Smart Fill</h3>
+            <p>
+              Edit fields inline or batch-update multiple contacts at once, paste email signatures
+              into Smart Fill, or import <code>.vcf</code>, <code>.csv</code>, and LinkedIn
+              <code>Connections.csv</code> files.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Menu Bar / Tray &amp; Automation</h3>
+            <p>
+              Keep ContactsCraft running quietly in your macOS Menu Bar or Windows/Linux System
+              Tray with scheduled sync, Quick Add, and a companion headless CLI and sandboxed MCP
+              server.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>100% Local-First Architecture</h3>
+            <p>
+              ContactsCraft operates no cloud servers and collects no analytics. Your contacts,
+              photos, backups, and OAuth tokens stay strictly on your own computer.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Download ContactsCraft</h2>
+          <p>
+            Standalone native desktop builds for macOS, Windows, and Linux &mdash; or build
+            directly from source with Rust.
+          </p>
+        </div>
+
+        <div class="platform-list">
+          <div class="platform-card">
+            <h3>macOS</h3>
+            <p>
+              Download <code>*-macos.dmg</code> or <code>*-macos.zip</code>, move
+              <code>ContactsCraft.app</code> to <strong>Applications</strong>, and grant
+              <strong>Contacts</strong> permission if using Local macOS Contacts.
+            </p>
+          </div>
+          <div class="platform-card">
+            <h3>Windows</h3>
+            <p>
+              Download <code>*-windows.zip</code>, extract the archive, and launch
+              <code>ContactsCraft.exe</code>.
+            </p>
+          </div>
+          <div class="platform-card">
+            <h3>Linux</h3>
+            <p>
+              Download <code>*-linux.tar.gz</code>, extract the archive, and run
+              <code>./contactscraft</code>.
+            </p>
+          </div>
+        </div>
+
+        <div class="button-row">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/StackedLogicJock/ContactsCraft/releases/latest"
+          >
+            Download Latest Release
+          </a>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/StackedLogicJock/ContactsCraft/blob/main/docs/USER_GUIDE.md"
+          >
+            Read the User Guide
+          </a>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/StackedLogicJock/ContactsCraft"
+          >
+            Source Code on GitHub
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--alt">
+      <div class="container">
+        <div class="callout callout--privacy">
+          <h2>Privacy by architecture, not just by promise</h2>
+          <p>
+            ContactsCraft runs entirely on your device with zero cloud relay servers. When you
+            connect Google Contacts or another provider, your computer talks directly to that
+            provider's official API. Read the full <a href="privacy.html">Privacy Policy</a> or
+            review the <a href="terms.html">Terms of Service</a>.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/contactscraft.svg" alt="" width="24" height="24" />
+        <strong>ContactsCraft</strong>
+        <span>&middot; Open-Source (MIT / Apache-2.0)</span>
+      </div>
+
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Service</a>
+        <a href="https://github.com/StackedLogicJock/ContactsCraft">GitHub</a>
+        <a href="https://github.com/StackedLogicJock/ContactsCraft/releases/latest">Releases</a>
+      </nav>
+
+      <p class="footer-note">
+        &copy; 2026 ContactsCraft Contributors. Dual-licensed under the
+        <a href="https://github.com/StackedLogicJock/ContactsCraft/blob/main/LICENSE-MIT">MIT License</a>
+        and
+        <a href="https://github.com/StackedLogicJock/ContactsCraft/blob/main/LICENSE-APACHE">Apache License 2.0</a>.
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

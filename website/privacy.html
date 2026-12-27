@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — ContactsCraft</title>
+  <meta
+    name="description"
+    content="ContactsCraft Privacy Policy: 100% local-first contact management with zero cloud relay servers and full adherence to the Google API Services User Data Policy."
+  />
+  <link rel="icon" type="image/svg+xml" href="assets/contactscraft.svg" />
+  <link rel="icon" href="favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="assets/contactscraft.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ContactsCraft Home">
+        <img src="assets/contactscraft.svg" alt="" width="34" height="34" />
+        <span>ContactsCraft</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Home</a>
+        <a href="privacy.html" aria-current="page">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/StackedLogicJock/ContactsCraft">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <header class="doc-header">
+      <div class="container container--prose">
+        <h1>Privacy Policy</h1>
+        <p class="doc-meta">ContactsCraft &middot; Last updated: December 27, 2026</p>
+      </div>
+    </header>
+
+    <article class="container container--prose prose">
+      <div class="callout callout--privacy">
+        <h3>Local-First Summary</h3>
+        <p>
+          <strong>ContactsCraft is 100% local-first with zero cloud relay servers.</strong>
+          All of your contacts, photos, <code>.vcf</code> backups, sync logs, and OAuth tokens stay
+          strictly on your device. ContactsCraft never collects, stores, sells, or transmits your
+          data to any ContactsCraft-operated or third-party analytics server.
+        </p>
+      </div>
+
+      <h2>1. Local-First Architecture</h2>
+      <p>
+        ContactsCraft is a desktop application that runs entirely on your own computer. We do not
+        operate any cloud relay servers, central databases, or telemetry services:
+      </p>
+      <ul>
+        <li>
+          <strong>Local Processing:</strong> All contact synchronization, deduplication, merging,
+          hygiene cleanup, and backup generation happen strictly on your local machine.
+        </li>
+        <li>
+          <strong>Direct Provider Connections:</strong> When you connect an external account
+          (Google Contacts, Microsoft 365 / Outlook.com, or Apple iCloud), ContactsCraft
+          communicates directly from your device to that provider's official API over HTTPS.
+        </li>
+        <li>
+          <strong>Zero Third-Party Analytics or Tracking:</strong> ContactsCraft does not include
+          analytics SDKs, advertising trackers, crash telemetry uploads, or remote logging. All
+          activity logs and redacted diffs remain local on your device.
+        </li>
+      </ul>
+
+      <h2>2. Data Accessed &amp; How It Is Used</h2>
+      <p>
+        ContactsCraft only accesses contact records, contact groups/labels/categories, and contact
+        photos from the accounts you explicitly authorize (such as Google Contacts, Microsoft 365 /
+        Outlook.com, Apple iCloud, and Local macOS Contacts). This information is used solely to:
+      </p>
+      <ul>
+        <li>
+          Synchronize contacts, photos, and groups between your local device and the official
+          providers you explicitly connect, according to the sync direction and scoping rules you
+          configure.
+        </li>
+        <li>
+          Provide a unified local view of your contacts, identify duplicate entries, and apply
+          edits or merges you approve.
+        </li>
+        <li>
+          Create local <code>.vcf</code> backup snapshots and maintain a local 90-day Trash so you
+          can recover deleted or modified contacts.
+        </li>
+      </ul>
+
+      <h2>3. Google API Services &amp; Limited Use Disclosure</h2>
+      <p>
+        When you choose to connect a Google account, ContactsCraft requests access to the Google
+        People API using the <code>https://www.googleapis.com/auth/contacts</code> scope.
+      </p>
+      <ul>
+        <li>
+          <strong>Sole Purpose:</strong> Google API access
+          (<code>https://www.googleapis.com/auth/contacts</code>) is used solely to read, create,
+          update, organize, and synchronize your contacts, contact labels, and contact photos
+          directly between your local device and Google Contacts.
+        </li>
+        <li>
+          <strong>Google Limited Use Compliance:</strong> ContactsCraft's use and transfer to any
+          other app of information received from Google APIs will adhere to the
+          <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+          including the <strong>Limited Use</strong> requirements.
+        </li>
+        <li>
+          <strong>No Secondary Use or AI Training:</strong> ContactsCraft does not transmit Google
+          user data to any developer server or third party, does not sell or rent user data, does
+          not use user data for advertising, and does not use Google Workspace or Google API user
+          data to develop, improve, or train generalized AI or machine-learning models.
+        </li>
+      </ul>
+
+      <h2>4. Data Storage &amp; Security</h2>
+      <p>
+        Because ContactsCraft has no backend servers, all stored data remains under your physical
+        and operating-system control:
+      </p>
+      <ul>
+        <li>
+          <strong>OAuth Tokens &amp; Credentials:</strong> OAuth access/refresh tokens and provider
+          credentials are stored locally in your operating system's native secure credential store
+          (macOS Keychain, Windows Credential Manager, or Linux Secret Service).
+        </li>
+        <li>
+          <strong>Contacts, Photos &amp; Backups:</strong> Your local contact database, cached
+          contact photos, activity logs, and automatic <code>.vcf</code> backup snapshots are
+          stored strictly in your local application data directory on your computer.
+        </li>
+      </ul>
+
+      <h2>5. Disconnecting Accounts &amp; Revoking Access</h2>
+      <p>
+        You remain in complete control of your connections and local data at all times:
+      </p>
+      <ol>
+        <li>
+          <strong>Disconnect inside ContactsCraft:</strong> Open <strong>Sync Sources</strong> in
+          ContactsCraft and remove the connected account. This immediately stops syncing for that
+          account and deletes its stored OAuth tokens from your operating system's keyring.
+        </li>
+        <li>
+          <strong>Revoke Google Access directly:</strong> You can revoke ContactsCraft's access to
+          your Google account at any time by visiting your
+          <a href="https://myaccount.google.com/permissions">Google Account third-party app permissions</a>
+          page, selecting <strong>ContactsCraft</strong>, and removing its access.
+        </li>
+        <li>
+          <strong>Revoke Other Providers:</strong> You can similarly revoke Microsoft 365 /
+          Outlook.com permissions from your Microsoft account's app permissions settings, or revoke
+          an Apple iCloud app-specific password at <code>account.apple.com</code>.
+        </li>
+        <li>
+          <strong>Delete Local Data:</strong> Because all data is stored locally on your machine,
+          you may delete ContactsCraft's local application data directory and <code>.vcf</code>
+          backups at any time to permanently remove all local copies.
+        </li>
+      </ol>
+
+      <h2>6. Transparency &amp; Contact</h2>
+      <p>
+        ContactsCraft is open-source software, so anyone can inspect how data is handled directly
+        in the
+        <a href="https://github.com/StackedLogicJock/ContactsCraft">GitHub repository</a>.
+        If you have privacy questions or want to report a concern, please open an issue on
+        <a href="https://github.com/StackedLogicJock/ContactsCraft/issues">GitHub Issues</a>
+        or review the repository's <code>SECURITY.md</code> for private security reporting.
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/contactscraft.svg" alt="" width="24" height="24" />
+        <strong>ContactsCraft</strong>
+        <span>&middot; Open-Source (MIT / Apache-2.0)</span>
+      </div>
+
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="index.html">Home</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Service</a>
+        <a href="https://github.com/StackedLogicJock/ContactsCraft">GitHub</a>
+      </nav>
+
+      <p class="footer-note">
+        &copy; 2026 ContactsCraft Contributors. Dual-licensed under the
+        <a href="https://github.com/StackedLogicJock/ContactsCraft/blob/main/LICENSE-MIT">MIT License</a>
+        and
+        <a href="https://github.com/StackedLogicJock/ContactsCraft/blob/main/LICENSE-APACHE">Apache License 2.0</a>.
+      </p>
+    </div>
+  </footer>
+</body>
+</html>
