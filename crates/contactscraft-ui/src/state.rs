@@ -818,6 +818,41 @@ impl AccountDraft {
         None
     }
 
+    /// Resolve a bundled or environment-configured OAuth Client Secret for `provider`.
+    #[must_use]
+    pub fn env_oauth_client_secret(provider: ProviderKind) -> Option<String> {
+        if provider != ProviderKind::Google {
+            return None;
+        }
+        if let Some(val) = option_env!("GOOGLE_CLIENT_SECRET")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val.to_owned());
+        }
+        for key in ["GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET"] {
+            if let Ok(val) = std::env::var(key)
+                && !val.trim().is_empty()
+            {
+                return Some(val.trim().to_owned());
+            }
+        }
+        None
+    }
+
+    /// Return the explicit draft secret if entered, otherwise the bundled/env secret for `provider`.
+    #[must_use]
+    pub fn resolved_oauth_client_secret(&self, provider: ProviderKind) -> Option<String> {
+        if provider != ProviderKind::Google {
+            return None;
+        }
+        let entered = self.oauth_client_secret.trim();
+        if !entered.is_empty() {
+            return Some(entered.to_owned());
+        }
+        Self::env_oauth_client_secret(provider)
+    }
+
     /// Resolve a bundled or environment-configured Microsoft Entra Tenant ID (defaults to `"common"`).
     #[must_use]
     pub fn env_oauth_tenant_id() -> String {

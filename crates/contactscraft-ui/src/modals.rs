@@ -2337,10 +2337,7 @@ fn push_manual_credentials(
                     .then(|| draft.oauth_tenant_id.trim())
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                let client_secret = (draft.provider == ProviderKind::Google)
-                    .then(|| draft.oauth_client_secret.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
+                let client_secret = draft.resolved_oauth_client_secret(draft.provider);
                 out.commands.push(Command::SaveAccountCredentials {
                     account_id: account_id.to_owned(),
                     credentials: ProviderCredentials::OAuth2 {
@@ -2764,10 +2761,9 @@ fn render_add_account_footer(
                         );
                         state.account_draft.name = resolved_name.clone();
                         let account = make_account_config(id.clone(), &state.account_draft);
-                        let client_secret = (state.account_draft.provider == ProviderKind::Google)
-                            .then(|| state.account_draft.oauth_client_secret.trim())
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
+                        let client_secret = state
+                            .account_draft
+                            .resolved_oauth_client_secret(state.account_draft.provider);
                         let tenant_id = (state.account_draft.provider == ProviderKind::M365)
                             .then(|| state.account_draft.oauth_tenant_id.trim())
                             .filter(|s| !s.is_empty())
@@ -2878,10 +2874,9 @@ fn render_edit_credentials_modal(
                     ui.add_enabled_ui(can_browser, |ui| {
                         if primary_button(ui, catalog.tr("Sign in with Browser"), palette).clicked()
                         {
-                            let client_secret = (account.provider == ProviderKind::Google)
-                                .then(|| state.account_draft.oauth_client_secret.trim())
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned);
+                            let client_secret = state
+                                .account_draft
+                                .resolved_oauth_client_secret(account.provider);
                             let tenant_id = (account.provider == ProviderKind::M365)
                                 .then(|| state.account_draft.oauth_tenant_id.trim())
                                 .filter(|s| !s.is_empty())
