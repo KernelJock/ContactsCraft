@@ -1273,7 +1273,36 @@ fn date_group_label(ts: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-/// Render redacted Activity Log view matching V1's SyncActivityLogPanel with filters, date grouping, copy, and export.
+fn activity_has_meaningful_changes(evt: &contactscraft_engine::ActivityEvent) -> bool {
+    evt.action == "sync_error"
+        || !evt.field_changes.is_empty()
+        || !evt.affected_contacts.is_empty()
+        || evt.counts.values().any(|&v| v > 0)
+        || evt.account_summaries.iter().any(|a| {
+            a.error.is_some() || a.pulled > 0 || a.pushed > 0 || a.deleted > 0 || a.conflicts > 0
+        })
+        || evt.category != "sync"
+}
+
+fn activity_category_label(category: &str) -> String {
+    match category.to_ascii_lowercase().as_str() {
+        "sync" => "Sync".to_owned(),
+        "merge" => "Merge".to_owned(),
+        "contact" => "Contact".to_owned(),
+        "group" => "Group".to_owned(),
+        "backup" => "Backup".to_owned(),
+        "account" => "Account".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Event".to_owned(),
+            }
+        }
+    }
+}
+
+/// Render redacted Activity Log view with filters, date grouping, expandable details, copy, and export.
 pub fn render_activity(
     ui: &mut Ui,
     state: &mut UiState,
@@ -1298,6 +1327,7 @@ pub fn render_activity(
         .filter(|evt| {
             let cat_ok = state.activity_filter == ActivityFilter::All
                 || infer_activity_filter(&evt.category, &evt.action) == state.activity_filter;
+            let changes_ok = !state.activity_changes_only || activity_has_meaningful_changes(evt);
             let q_ok = query.is_empty()
                 || evt.detail.to_ascii_lowercase().contains(&query)
                 || evt.provider.to_ascii_lowercase().contains(&query)
@@ -1314,9 +1344,26 @@ pub fn render_activity(
                     .account_summaries
                     .iter()
                     .any(|a| a.account_name.to_ascii_lowercase().contains(&query));
-            cat_ok && q_ok
+            cat_ok && changes_ok && q_ok
         })
         .cloned()
+        .collect();
+
+    let grouped = group_activity_events(&filtered);
+    let expandable_ids: Vec<(String, bool)> = grouped
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let has_details = activity_item_has_details(item);
+            if has_details {
+                Some((
+                    item.event.id.clone(),
+                    activity_item_default_expanded(item, idx == 0),
+                ))
+            } else {
+                None
+            }
+        })
         .collect();
 
     egui::Frame::NONE
@@ -1341,7 +1388,7 @@ pub fn render_activity(
                     });
                     ui.label(
                         RichText::new(
-                            "Redacted field-level audit trail across local edits, merges, backups, and provider syncs",
+                            "Timeline of local edits, merges, backups, and sync runs — click any row with details to expand",
                         )
                         .small()
                         .color(palette.text_muted),
@@ -1372,7 +1419,7 @@ pub fn render_activity(
             });
             ui.add_space(12.0);
 
-            // Filter pills + search input
+            // Filter pills + changes-only + expand/collapse + search input
             card_frame(palette).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
@@ -1380,7 +1427,7 @@ pub fn render_activity(
                         (ActivityFilter::All, "All", state.activity.len()),
                         (ActivityFilter::Merge, "Merges", c_merge),
                         (ActivityFilter::Sync, "Sync", c_sync),
-                        (ActivityFilter::Details, "Details", c_details),
+                        (ActivityFilter::Details, "Edits & Details", c_details),
                     ];
                     for (tab, label, count) in pills {
                         let active = state.activity_filter == tab;
@@ -1398,12 +1445,12 @@ pub fn render_activity(
                             .add(
                                 egui::Button::new(
                                     RichText::new(format!("{label} ({count})"))
-                                        .font(semibold_font(11.5))
+                                        .font(crate::theme::medium_font(12.0))
                                         .color(fg),
                                 )
                                 .fill(fill)
                                 .stroke(egui::Stroke::NONE)
-                                .corner_radius(egui::CornerRadius::same(6)),
+                                .corner_radius(egui::CornerRadius::same(7)),
                             )
                             .clicked()
                         {
@@ -1411,6 +1458,64 @@ pub fn render_activity(
                             state.diagnostics_copied = false;
                         }
                     }
+
+                    ui.add_space(4.0);
+                    let changes_fill = if state.activity_changes_only {
+                        palette.accent_soft
+                    } else {
+                        palette.panel
+                    };
+                    let changes_fg = if state.activity_changes_only {
+                        palette.accent_text
+                    } else {
+                        palette.text_muted
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Changes only")
+                                    .font(crate::theme::medium_font(11.5))
+                                    .color(changes_fg),
+                            )
+                            .fill(changes_fill)
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if state.activity_changes_only {
+                                    palette.accent
+                                } else {
+                                    palette.border
+                                },
+                            ))
+                            .corner_radius(egui::CornerRadius::same(7)),
+                        )
+                        .on_hover_text("Hide quiet sync runs with 0 changes")
+                        .clicked()
+                    {
+                        state.activity_changes_only = !state.activity_changes_only;
+                    }
+
+                    if !expandable_ids.is_empty() {
+                        let any_collapsed = expandable_ids
+                            .iter()
+                            .any(|(id, def)| !(*def ^ state.activity_toggled_ids.contains(id)));
+                        let toggle_label = if any_collapsed {
+                            "Expand All"
+                        } else {
+                            "Collapse All"
+                        };
+                        if ui.small_button(toggle_label).clicked() {
+                            for (id, def) in &expandable_ids {
+                                let want_expanded = any_collapsed;
+                                let need_toggle = want_expanded != *def;
+                                if need_toggle {
+                                    state.activity_toggled_ids.insert(id.clone());
+                                } else {
+                                    state.activity_toggled_ids.remove(id);
+                                }
+                            }
+                        }
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut state.activity_search)
@@ -1423,23 +1528,26 @@ pub fn render_activity(
             ui.add_space(10.0);
 
             ScrollArea::vertical().show(ui, |ui| {
-                if filtered.is_empty() {
+                if grouped.is_empty() {
                     card_frame(palette).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.label(
-                            RichText::new("No matching activity entries.")
-                                .color(palette.text_muted),
+                            RichText::new(if state.activity_changes_only {
+                                "No activity entries with changes match the current filter."
+                            } else {
+                                "No matching activity entries."
+                            })
+                            .color(palette.text_muted),
                         );
                     });
                     return;
                 }
-                let grouped = group_activity_events(&filtered);
                 let mut current_day = String::new();
-                for item in &grouped {
+                for (idx, item) in grouped.iter().enumerate() {
                     let day = date_group_label(item.event.timestamp);
                     if day != current_day {
                         if !current_day.is_empty() {
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                         }
                         ui.label(
                             RichText::new(&day)
@@ -1449,7 +1557,13 @@ pub fn render_activity(
                         ui.add_space(4.0);
                         current_day = day;
                     }
-                    render_activity_card(ui, item, &mut state.activity_toggled_ids, palette);
+                    render_activity_card(
+                        ui,
+                        item,
+                        idx == 0,
+                        &mut state.activity_toggled_ids,
+                        palette,
+                    );
                     ui.add_space(6.0);
                 }
             });
@@ -1460,6 +1574,28 @@ pub fn render_activity(
 struct GroupedActivityItem<'a> {
     event: &'a contactscraft_engine::ActivityEvent,
     legacy_children: Vec<&'a contactscraft_engine::ActivityEvent>,
+}
+
+fn activity_item_has_details(item: &GroupedActivityItem<'_>) -> bool {
+    let evt = item.event;
+    !evt.account_summaries.is_empty()
+        || !item.legacy_children.is_empty()
+        || !evt.affected_contacts.is_empty()
+        || !evt.field_changes.is_empty()
+}
+
+fn activity_item_has_error(item: &GroupedActivityItem<'_>) -> bool {
+    let evt = item.event;
+    evt.action == "sync_error"
+        || evt.account_summaries.iter().any(|a| a.error.is_some())
+        || item
+            .legacy_children
+            .iter()
+            .any(|c| c.action == "sync_error")
+}
+
+fn activity_item_default_expanded(item: &GroupedActivityItem<'_>, is_first: bool) -> bool {
+    activity_item_has_error(item) || (is_first && activity_item_has_details(item))
 }
 
 fn group_activity_events(
@@ -1511,98 +1647,107 @@ fn count_badge_colors(key: &str, palette: &ThemePalette) -> (egui::Color32, egui
 fn render_activity_card(
     ui: &mut Ui,
     item: &GroupedActivityItem<'_>,
+    is_first: bool,
     toggled_ids: &mut std::collections::BTreeSet<String>,
     palette: &ThemePalette,
 ) {
     let evt = item.event;
-    let has_details = !evt.account_summaries.is_empty()
-        || !item.legacy_children.is_empty()
-        || !evt.affected_contacts.is_empty()
-        || !evt.field_changes.is_empty();
-    let has_error = evt.action == "sync_error"
-        || evt.account_summaries.iter().any(|a| a.error.is_some())
-        || item
-            .legacy_children
-            .iter()
-            .any(|c| c.action == "sync_error");
-    let has_activity = !evt.field_changes.is_empty()
-        || !evt.affected_contacts.is_empty()
-        || evt.counts.values().any(|&v| v > 0);
-    let default_expanded = has_error || has_activity;
+    let has_details = activity_item_has_details(item);
+    let has_error = activity_item_has_error(item);
+    let default_expanded = activity_item_default_expanded(item, is_first);
     let expanded = has_details && (default_expanded ^ toggled_ids.contains(&evt.id));
+    let local_time = evt.timestamp.with_timezone(&chrono::Local);
+    let time_short = local_time.format("%-I:%M %p").to_string();
+    let time_full = local_time.format("%Y-%m-%d %H:%M:%S %Z").to_string();
+    let detail_count = evt.field_changes.len()
+        + evt.affected_contacts.len()
+        + evt.account_summaries.len()
+        + item.legacy_children.len();
 
     card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            if has_details {
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                let icon = if expanded {
-                    UiIcon::ChevronDown
-                } else {
-                    UiIcon::ChevronRight
-                };
-                crate::icons::paint_ui_icon_in_rect(
+        let header_resp = ui
+            .horizontal_wrapped(|ui| {
+                if has_details {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    let icon = if expanded {
+                        UiIcon::ChevronDown
+                    } else {
+                        UiIcon::ChevronRight
+                    };
+                    crate::icons::paint_ui_icon_in_rect(
+                        ui,
+                        rect.shrink(2.0),
+                        icon,
+                        palette.text_muted,
+                    );
+                }
+                ui.label(RichText::new(&time_short).small().color(palette.text_muted))
+                    .on_hover_text(&time_full);
+                pill_badge(
                     ui,
-                    rect.shrink(3.0),
-                    icon,
-                    if resp.hovered() {
-                        palette.accent
+                    &activity_category_label(&evt.category),
+                    if has_error {
+                        palette.bad
                     } else {
-                        palette.text_muted
+                        palette.accent_text
                     },
-                );
-                if resp
-                    .on_hover_text(if expanded {
-                        "Collapse details"
+                    if has_error {
+                        palette.bad_soft
                     } else {
-                        "Expand details"
-                    })
-                    .clicked()
-                    && !toggled_ids.remove(&evt.id)
-                {
-                    toggled_ids.insert(evt.id.clone());
+                        palette.accent_soft
+                    },
+                    palette.border,
+                );
+                if !evt.provider.is_empty() && evt.provider != "all" {
+                    let (p_lbl, p_fg, p_bg) =
+                        crate::theme::provider_badge_style(&evt.provider, palette);
+                    pill_badge(ui, p_lbl, p_fg, p_bg, palette.border);
                 }
-            }
-            ui.label(
-                RichText::new(evt.timestamp.format("%H:%M:%S UTC").to_string())
-                    .small()
-                    .monospace()
-                    .color(palette.text_muted),
-            );
-            pill_badge(
-                ui,
-                &evt.category,
-                palette.accent_text,
-                palette.accent_soft,
-                palette.border,
-            );
-            if !evt.provider.is_empty() && evt.provider != "all" {
-                let (p_lbl, p_fg, p_bg) =
-                    crate::theme::provider_badge_style(&evt.provider, palette);
-                pill_badge(ui, p_lbl, p_fg, p_bg, palette.border);
-            }
-            ui.label(
-                RichText::new(&evt.detail)
-                    .font(semibold_font(12.5))
-                    .color(if has_error { palette.bad } else { palette.text }),
-            );
-            for (k, v) in &evt.counts {
-                if *v > 0 {
-                    let (fg, bg) = count_badge_colors(k, palette);
-                    pill_badge(ui, &format!("{v} {k}"), fg, bg, palette.border);
+                ui.label(
+                    RichText::new(&evt.detail)
+                        .font(semibold_font(12.5))
+                        .color(if has_error { palette.bad } else { palette.text }),
+                );
+                for (k, v) in &evt.counts {
+                    if *v > 0 {
+                        let (fg, bg) = count_badge_colors(k, palette);
+                        pill_badge(ui, &format!("{v} {k}"), fg, bg, palette.border);
+                    }
                 }
-            }
-        });
+                if has_details {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let hint = if expanded {
+                            "Hide details".to_owned()
+                        } else {
+                            format!("Details ({detail_count})")
+                        };
+                        ui.label(RichText::new(hint).small().color(palette.text_muted));
+                    });
+                }
+            })
+            .response;
+
+        if has_details
+            && header_resp
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            && !toggled_ids.remove(&evt.id)
+        {
+            toggled_ids.insert(evt.id.clone());
+        }
 
         if expanded {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             render_activity_details(ui, item, palette);
         }
     });
 }
 
 fn render_activity_details(ui: &mut Ui, item: &GroupedActivityItem<'_>, palette: &ThemePalette) {
+    const MAX_INLINE_NAMES: usize = 8;
     let evt = item.event;
     subtle_card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -1615,7 +1760,7 @@ fn render_activity_details(ui: &mut Ui, item: &GroupedActivityItem<'_>, palette:
                     ui.label(
                         RichText::new(&acc.account_name)
                             .small()
-                            .font(semibold_font(11.5))
+                            .font(semibold_font(12.0))
                             .color(palette.text),
                     );
                     if let Some(err) = &acc.error {
@@ -1677,6 +1822,15 @@ fn render_activity_details(ui: &mut Ui, item: &GroupedActivityItem<'_>, palette:
                     .map(|c| c.contact_name.as_str())
                     .collect();
                 if !names.is_empty() {
+                    let preview = if names.len() > MAX_INLINE_NAMES {
+                        format!(
+                            "{}, +{} more",
+                            names[..MAX_INLINE_NAMES].join(", "),
+                            names.len() - MAX_INLINE_NAMES
+                        )
+                    } else {
+                        names.join(", ")
+                    };
                     ui.horizontal_wrapped(|ui| {
                         pill_badge(
                             ui,
@@ -1685,7 +1839,7 @@ fn render_activity_details(ui: &mut Ui, item: &GroupedActivityItem<'_>, palette:
                             bg,
                             palette.border,
                         );
-                        ui.label(RichText::new(names.join(", ")).small().color(palette.text));
+                        ui.label(RichText::new(preview).small().color(palette.text));
                     });
                 }
             }
@@ -1705,24 +1859,28 @@ fn render_activity_details(ui: &mut Ui, item: &GroupedActivityItem<'_>, palette:
                     ui.label(
                         RichText::new(&change.contact_name)
                             .small()
-                            .font(semibold_font(11.5))
+                            .font(semibold_font(12.0))
                             .color(palette.text),
                     );
                     ui.label(
-                        RichText::new(format!("· {}:", change.field))
+                        RichText::new(format!("· {}", change.field))
                             .small()
                             .color(palette.text_muted),
                     );
-                    ui.label(
-                        RichText::new(format_opt_value(change.old_value.as_deref()))
-                            .small()
-                            .color(palette.bad),
+                    pill_badge(
+                        ui,
+                        format_opt_value(change.old_value.as_deref()),
+                        palette.bad,
+                        palette.bad_soft,
+                        palette.border,
                     );
                     ui.label(RichText::new("→").small().color(palette.text_muted));
-                    ui.label(
-                        RichText::new(format_opt_value(change.new_value.as_deref()))
-                            .small()
-                            .color(palette.good),
+                    pill_badge(
+                        ui,
+                        format_opt_value(change.new_value.as_deref()),
+                        palette.good,
+                        palette.good_soft,
+                        palette.border,
                     );
                 });
             }

@@ -1206,75 +1206,138 @@ fn render_smart_fill_modal(
     out: &mut ModalOutput,
 ) {
     let mut open = true;
-    modal_window(catalog.tr("Smart Fill"), 480.0)
+    modal_window(catalog.tr("Smart Fill"), 520.0)
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.label("Paste an email signature or block of contact text:");
+            ui.label(
+                RichText::new(
+                    "Paste an email signature or block of contact text to extract fields automatically.",
+                )
+                .small()
+                .color(palette.text_muted),
+            );
+            ui.add_space(6.0);
             ui.add(
                 TextEdit::multiline(&mut state.smart_fill_input)
+                    .hint_text(
+                        "Elena Rostova\nVP of Product, Northstar Systems\nelena@northstar.io · +1 (415) 555-0192",
+                    )
                     .desired_rows(6)
                     .desired_width(f32::INFINITY),
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
+            let has_input = !state.smart_fill_input.trim().is_empty();
             ui.horizontal(|ui| {
-                if primary_button(ui, "Parse", palette).clicked() {
-                    out.commands.push(Command::ParseSignature {
-                        text: state.smart_fill_input.clone(),
-                    });
-                }
-                if ui.button("Close").clicked() {
-                    out.close = true;
-                }
-            });
-
-            if let Some(parsed) = &state.smart_fill_result {
-                ui.separator();
-                subtle_card_frame(palette).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(format!(
-                        "Name: {} {}",
-                        parsed.first_name.as_deref().unwrap_or(""),
-                        parsed.last_name.as_deref().unwrap_or("")
-                    ));
-                    ui.label(format!(
-                        "Role: {} / {}",
-                        parsed.title.as_deref().unwrap_or("—"),
-                        parsed.company.as_deref().unwrap_or("—")
-                    ));
-                    if !parsed.emails.is_empty() {
-                        let list = parsed
-                            .emails
-                            .iter()
-                            .map(|(_, e)| e.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        ui.label(format!("Emails: {list}"));
-                    }
-                    if !parsed.phones.is_empty() {
-                        let list = parsed
-                            .phones
-                            .iter()
-                            .map(|(_, p)| p.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        ui.label(format!("Phones: {list}"));
+                ui.add_enabled_ui(has_input, |ui| {
+                    if primary_button(ui, "Extract Fields", palette).clicked() {
+                        out.commands.push(Command::ParseSignature {
+                            text: state.smart_fill_input.clone(),
+                        });
                     }
                 });
-                ui.add_space(6.0);
-                if primary_button(ui, "Create Contact from Parsed", palette).clicked() {
-                    let mut draft = ContactDraft::new_empty();
-                    draft.first_name = parsed.first_name.clone().unwrap_or_default();
-                    draft.last_name = parsed.last_name.clone().unwrap_or_default();
-                    draft.title = parsed.title.clone().unwrap_or_default();
-                    draft.company = parsed.company.clone().unwrap_or_default();
-                    draft.emails = parsed.emails.clone();
-                    draft.phones = parsed.phones.clone();
-                    out.open_inspector = Some(draft);
-                    out.close = true;
+                if has_input && ui.button("Clear").clicked() {
+                    state.smart_fill_input.clear();
+                    state.smart_fill_result = None;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        state.smart_fill_result = None;
+                        out.close = true;
+                    }
+                });
+            });
+
+            if let Some(parsed) = state.smart_fill_result.clone() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("EXTRACTED PREVIEW")
+                        .font(semibold_font(10.0))
+                        .color(palette.text_muted),
+                );
+                ui.add_space(4.0);
+                subtle_card_frame(palette).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let full_name = format!(
+                        "{} {}",
+                        parsed.first_name.as_deref().unwrap_or(""),
+                        parsed.last_name.as_deref().unwrap_or("")
+                    );
+                    let name_display = if full_name.trim().is_empty() {
+                        "—"
+                    } else {
+                        full_name.trim()
+                    };
+                    let role_parts: Vec<&str> = [parsed.title.as_deref(), parsed.company.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.trim().is_empty())
+                        .collect();
+                    let role_display = if role_parts.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        role_parts.join(" · ")
+                    };
+                    egui::Grid::new("cc_smart_fill_preview_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 5.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Name").small().color(palette.text_muted));
+                            ui.label(
+                                RichText::new(name_display)
+                                    .font(semibold_font(13.0))
+                                    .color(palette.text),
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new("Role").small().color(palette.text_muted));
+                            ui.label(RichText::new(role_display).color(palette.text));
+                            ui.end_row();
+
+                            if !parsed.emails.is_empty() {
+                                let list = parsed
+                                    .emails
+                                    .iter()
+                                    .map(|(_, e)| e.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(RichText::new("Emails").small().color(palette.text_muted));
+                                ui.label(RichText::new(list).color(palette.text));
+                                ui.end_row();
+                            }
+                            if !parsed.phones.is_empty() {
+                                let list = parsed
+                                    .phones
+                                    .iter()
+                                    .map(|(_, p)| p.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(RichText::new("Phones").small().color(palette.text_muted));
+                                ui.label(RichText::new(list).color(palette.text));
+                                ui.end_row();
+                            }
+                        });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Open in Contact Editor", palette).clicked() {
+                        let mut draft = ContactDraft::new_empty();
+                        draft.first_name = parsed.first_name.unwrap_or_default();
+                        draft.last_name = parsed.last_name.unwrap_or_default();
+                        draft.title = parsed.title.unwrap_or_default();
+                        draft.company = parsed.company.unwrap_or_default();
+                        draft.emails = parsed.emails;
+                        draft.phones = parsed.phones;
+                        out.open_inspector = Some(draft);
+                        state.smart_fill_result = None;
+                        out.close = true;
+                    }
+                });
             }
         });
     if !open {
+        state.smart_fill_result = None;
         out.close = true;
     }
 }
