@@ -12,7 +12,7 @@ Open **Sync Sources** in the left sidebar and click **Add Source**:
 - **Microsoft 365 / Outlook.com:** Click **Sign in with Browser** and sign in with your Microsoft account (up to **5** accounts).
 - **Apple iCloud:** Sign in at [account.apple.com](https://account.apple.com), go to **Sign-In and Security → App-Specific Passwords**, generate a password for ContactsCraft, and enter your Apple ID + that 16-character password.
 - **Local macOS Contacts (Mac only):** Connects directly to Apple Contacts on your Mac (`iCloud` and `On My Mac`).
-  - *Note:* If you also connect Google or Microsoft 365 directly, ContactsCraft automatically skips those mirrored folders inside Local macOS Contacts so you don't get duplicates.
+  - *Note:* If you also connect Google, Microsoft 365, or Apple iCloud directly, ContactsCraft automatically skips those mirrored containers inside Local macOS Contacts on pull, push, and delete so you don't get duplicates or conflicts.
 
 ---
 
@@ -28,19 +28,20 @@ You can also use the **On/Off switch** on any card to temporarily pause syncing 
 
 ---
 
-## 3. Finding & Merging Duplicates
+## 3. Finding Duplicates & Running Hygiene Fixes
 
-1. Click **Duplicates** under **Smart Filters** in the left sidebar (or the **Duplicates** pill in the top bar).
-2. Review matched people side by side and choose which details to keep.
-3. Click **Merge** to combine them cleanly—ContactsCraft automatically creates a backup snapshot before merging.
+1. Click **Duplicates** under **Smart Views** in the left sidebar to review exact and look-alike matches side by side and choose which details to keep.
+2. Click **Merge** to combine them cleanly—ContactsCraft automatically creates a `.vcf` backup snapshot before merging.
+3. Click **Hygiene Fixes** in the left sidebar to standardize phone numbers, formatting, and incomplete fields in one place.
 
 ---
 
 ## 4. Groups, Smart Fill & Imports
 
 - **Groups & Lists:** Organize contacts into groups in the left sidebar. Groups sync with Google Labels, Microsoft Categories, and Apple iCloud Lists.
-- **Smart Fill:** Open any contact (or click **+ New**), click **Smart Fill**, and paste an email signature or block of contact text to fill in name, email, phone, company, and address automatically.
-- **Import & Export:** In **Sync Sources**, import `.vcf`, `.csv`, or LinkedIn `Connections.csv` exports, or use **Export** in the top bar to save `.csv` / `.vcf` files anytime.
+- **Inline Editing:** Double-click text cells in the contacts table to edit values directly without opening the full inspector.
+- **Smart Fill & Menu Bar Quick Add:** Open any contact, click **+ New**, or choose **Quick Add** from the Menu Bar icon, click **Smart Fill**, and paste an email signature or block of contact text to extract name, email, phone, company, and address automatically.
+- **Import & Export:** Click **Import / Export** in the top bar to import `.vcf`, `.csv`, or LinkedIn `Connections.csv` files (matched by name and profile URL), or export `.csv` / `.vcf` files anytime.
 
 ---
 
@@ -50,7 +51,7 @@ Click **Display** in the top bar to customize:
 - **Appearance:** `Light`, `Dark`, or `Auto` (matches your system).
 - **Name Format:** `First Last` or `Last, First`.
 - **Row Spacing:** `Comfy` (with job title/company subtitle) or `Compact` (tight single-line rows to see more contacts at once).
-- **Columns & Sort Order:** Show/hide columns and sort by Name, Company, or Recently Updated.
+- **Columns & Sort Order:** Drag to reorder columns, show/hide columns, and sort by Name, Company, or Recently Updated.
 
 **Keyboard Shortcuts:**
 - `⌘K` or `/` — Focus the search bar
@@ -59,9 +60,11 @@ Click **Display** in the top bar to customize:
 
 ---
 
-## 6. Backups & Safe Restore
+## 6. Backups, Trash & Activity Log
 
-ContactsCraft automatically saves timestamped `.vcf` snapshots before syncs and merges.
+ContactsCraft automatically saves per-source and unified `.vcf` snapshots before syncs, merges, and bulk edits using Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly).
 - Open **Backups** in the left sidebar to browse, download, or restore any snapshot.
+- Open **Trash (90d)** to recover deleted contacts for up to 90 days before permanent removal.
+- Open **Activity Log** to inspect grouped, collapsible sync runs with per-account breakdowns and redacted field-level diffs.
 - Restoring recovers contacts into your local workspace first; your cloud accounts are only updated when you run **Sync**.
 - If a sync ever tries to delete more than 25 contacts at once, ContactsCraft's **Mass-Delete Guard** pauses and protects your data.

@@ -36,21 +36,21 @@ Most people have contacts fragmented across work email, personal Gmail, iCloud, 
 - **Unify Every Account into One Master List** — Bring together up to 5 accounts each from **Google Contacts**, **Microsoft 365 / Outlook.com**, and **Apple iCloud** (plus **Local macOS Contacts**) without switching tabs or losing track of where someone lives.
 - **Keep Work &amp; Personal Strictly Separate** — Tag any mix of accounts and contacts as **Work**, **Personal**, or **Shared**, and scope syncs to specific **Groups &amp; Lists** so corporate directories never leak into personal address books (or vice versa).
 - **Edit Once, Stay Updated Everywhere** — Update a phone number, job title, photo, or group once and let ContactsCraft keep your connected accounts in sync—with **Two-Way**, **Download Only**, or **Upload Only** control per account.
-- **Preview Before You Sync &amp; 90-Day Trash** — Inspect exact creates, updates, and deletions per provider in the **Sync Dry-Run Preview** before committing changes, and recover deleted contacts for up to **90 days** in **Trash**.
-- **Eliminate Duplicates &amp; Messy Formatting** — Automatically find exact and look-alike duplicates, preview merged results side-by-side, batch-merge exact matches in one click, and standardize phone numbers across your entire address book.
-- **Never Lose a Contact Again** — Every sync, merge, and bulk edit is protected by automatic local `.vcf` snapshots, a mass-deletion safety guard, a field-level Activity diff timeline, and one-click restore.
-- **100% Private by Design** — Unlike cloud contact services, ContactsCraft runs directly on your machine. Your contacts, photos, and backups never pass through third-party servers.
+- **90-Day Trash &amp; Mass-Deletion Guards** — Recover deleted contacts for up to **90 days** in **Trash**, with automatic mass-deletion protection (`> 25` contacts) and a grouped, collapsible **Activity Log** showing per-account breakdowns and redacted field-level diffs.
+- **Eliminate Duplicates &amp; Messy Formatting** — Automatically find exact and look-alike duplicates, preview merged results side-by-side, batch-merge exact matches in one click, and clean up formatting from the dedicated **Hygiene Fixes** view.
+- **Never Lose a Contact Again** — Every sync, merge, and bulk edit is protected by automatic per-source and unified `.vcf` snapshots with Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly) and one-click restore.
+- **100% Private, Native Rust Desktop App** — Built in pure Rust with local SQLite storage and OS keyring credentials. Your contacts, photos, and backups never pass through third-party servers.
 
 ---
 
 ## Power-User Tools Included
 
-- **Bulk Field Editing** — Select multiple contacts and batch-update Company, Title, Workspace Separation, Pin status, Groups, or Notes in one action—with an automatic `.vcf` backup saved before changes apply.
-- **Menu Bar / System Tray &amp; Quiet Background Sync** — Keep ContactsCraft running quietly in your macOS Menu Bar or Windows/Linux System Tray with per-account scheduled background sync and one-click **Sync Now**.
+- **Inline Editing &amp; Bulk Field Editing** — Edit text fields directly in the table or select multiple contacts to batch-update Company, Title, Workspace Separation, Pin status, Groups, or Notes in one action—with an automatic `.vcf` backup saved before changes apply.
+- **Menu Bar / System Tray &amp; Quick Add** — Keep ContactsCraft running quietly in your macOS Menu Bar or Windows/Linux System Tray with per-account scheduled background sync, one-click **Sync Now**, and **Quick Add** via Smart Fill.
 - **Unified Groups &amp; Lists** — Organize your contacts once and keep groups synced across Apple Lists, Google Labels, and Microsoft Categories.
-- **Smart Fill &amp; Guided Imports** — Paste raw email signatures or text into **Smart Fill** to extract fields, or import `.vcf`, `.csv`, and LinkedIn `Connections.csv` files.
-- **Customizable Table &amp; Density** — Sortable/filterable/resizable columns, **Comfy** and **Compact** row spacing, A–Z jump bar, and saved **Smart Filters**.
-- **Keyboard-First &amp; Themeable** — Instant search (`⌘K` / `/`), quick-create (`n`), and **Light / Dark / Auto** themes.
+- **Smart Fill &amp; Guided Imports** — Paste raw email signatures or text into **Smart Fill** (available from **+ New** or the Menu Bar) to extract fields, or import `.vcf`, `.csv`, and LinkedIn `Connections.csv` files (matched by name and profile URL).
+- **Customizable Table &amp; Density** — Drag-to-reorder, sortable, filterable, and resizable columns, **Comfy** and **Compact** row spacing, A–Z jump bar, and saved **Smart Views**.
+- **Keyboard-First, Themeable &amp; Automation-Ready** — Instant search (`⌘K` / `/`), quick-create (`n`), **Light / Dark / Auto** themes, and a companion headless CLI + sandboxed MCP server (`contactscraft-cli`).
 
 ---
 
@@ -73,7 +73,7 @@ Most people have contacts fragmented across work email, personal Gmail, iCloud, 
 | **Google Contacts** | Two-Way, Download Only, Upload Only | Direct browser sign-in, photos, labels, multi-account (up to 5) |
 | **Microsoft 365 / Outlook.com** | Two-Way, Download Only, Upload Only | Direct browser sign-in, photos, categories, multi-account (up to 5) |
 | **Apple iCloud** | Two-Way, Download Only, Upload Only | Direct iCloud sync with app-specific password, photos, groups |
-| **Local macOS Contacts** | Two-Way (iCloud / On My Mac), Pull-Only (mirrored accounts) | Native macOS integration; automatically skips mirrored Google/Exchange folders when direct cloud connectors are active |
+| **Local macOS Contacts** | Two-Way (iCloud / On My Mac), Pull-Only (mirrored accounts) | Native `Contacts.framework` integration; automatically skips mirrored Google, Exchange, and iCloud containers when direct cloud connectors are active |
 
 > **Tip for First-Time Sync:** Start new accounts in **Download Only** mode if you want to inspect your imported contacts and backups before enabling **Two-Way Sync**.
 
@@ -93,10 +93,10 @@ Most multi-account contact sync tools and personal CRM apps lock basic features 
 | **Work / Personal Isolation &amp; Scoping** | **Included** — Work/Personal/Shared profiles &amp; per-account group scoping | Rarely supported; accounts often mix together |
 | **Bulk Editing** | **Included** — Batch-edit Company, Title, Profile, Pin, Groups &amp; Notes with auto-backup | Often limited or missing on web/desktop clients |
 | **Merge &amp; Fix** | **Included** — exact &amp; fuzzy matching, field-level preview, batch Merge All, hygiene cleanup | Often gated behind paid tiers or manual-only |
-| **Dry-Run Preview &amp; Trash** | **Included** — Preview exact creates/updates/deletes before sync + **90-day Trash** | Rare; changes usually apply blindly |
-| **Menu Bar / Tray Background Sync** | **Included** — Cross-platform Menu Bar / System Tray with scheduled background sync | Often paid or single-OS only |
-| **Groups, Filters &amp; Views** | Unified Groups/Labels/Categories, Smart Filters, customizable columns, Comfy/Compact density | Varies; full customization usually requires paid plan |
-| **Backups &amp; Audit Trail** | Automatic pre-sync/pre-merge/pre-bulk-edit `.vcf` snapshots, 1-click restore, field-level Activity diff timeline | Limited export or paid-tier undo history |
+| **Safe Sync Guards &amp; 90-Day Trash** | **Included** — Mass-deletion guard (`> 25`), grouped Activity Log diffs &amp; **90-day Trash** | Rare; deletions often apply silently |
+| **Menu Bar / Tray Background Sync** | **Included** — Cross-platform Menu Bar / System Tray with scheduled sync &amp; Quick Add | Often paid or single-OS only |
+| **Groups, Filters &amp; Views** | Unified Groups/Labels/Categories, Smart Views, re-orderable columns, Comfy/Compact density | Varies; full customization usually requires paid plan |
+| **Backups &amp; Audit Trail** | Automatic GFS `.vcf` snapshots (per-source + unified), 1-click restore, grouped collapsible Activity Log | Limited export or paid-tier undo history |
 | **Platforms** | **macOS, Windows & Linux** desktop builds | Often macOS-only or web-only |
 | **Cloud Enrichment / Mobile App** | **Not included by design** (no third-party scraping; phones update via iCloud/Google/M365 sync) | Often bundled on paid SaaS plans |
 
@@ -104,15 +104,24 @@ Most multi-account contact sync tools and personal CRM apps lock basic features 
 
 ## Getting Started
 
-### Download Desktop Installers (macOS, Windows & Linux)
-No Python or Node.js setup required—download the latest release directly:
+### Download Desktop Releases (macOS, Windows & Linux)
+ContactsCraft ships as a standalone native Rust desktop app with zero runtime dependencies—download the latest release directly:
 
 - [**Download Latest Release**](https://github.com/KernelJock/ContactsCraft/releases/latest)
-  - **macOS (`*-macos.dmg`):** Open the disk image, drag `ContactsCraft.app` to **Applications**, and grant **Contacts** permission when prompted.
+  - **macOS (`*-macos.zip` / `*-macos.dmg`):** Extract or open the release, move `ContactsCraft.app` to **Applications**, and grant **Contacts** permission when prompted.
   - **Windows (`*-windows.zip`):** Extract the zip and double-click `ContactsCraft.exe`.
   - **Linux (`*-linux.tar.gz`):** Extract the archive and run `./contactscraft`.
 
-> **First-Time Launch Note:** **macOS** releases are signed and Apple-notarized with a Developer ID certificate. **Windows** builds are not yet signed with a paid Authenticode certificate—click **More info → Run anyway** if Windows SmartScreen prompts on first launch.
+### Run from Source (Rust)
+```bash
+cargo run --release -p contactscraft
+```
+For headless CLI and sandboxed MCP automation:
+```bash
+cargo run --release -p contactscraft-cli -- --help
+```
+
+> **First-Time Launch Note:** **Windows** builds are not yet signed with an Authenticode certificate—click **More info → Run anyway** if Windows SmartScreen prompts on first launch. On **macOS**, if launching a locally packaged ad-hoc build, right-click `ContactsCraft.app` → **Open** on first run.
 
 *(Developer? See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for running from source, running tests, and building installers.)*
 

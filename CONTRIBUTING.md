@@ -9,41 +9,41 @@ Thank you for your interest in contributing to **ContactsCraft**!
 
 ## Local Development Setup
 
-### Backend (`bridge/`)
-Requires Python 3.9+ (3.11+ recommended):
+ContactsCraft is a pure-Rust workspace (`edition = "2024"`, `resolver = "3"`). Install a current stable Rust toolchain via [rustup](https://rustup.rs/).
+
+### Run the Desktop App
 ```bash
-python3 -m venv bridge/.venv
-bridge/.venv/bin/pip install -r bridge/requirements.txt
-bridge/.venv/bin/uvicorn bridge.server:app --host 127.0.0.1 --port 8765
+cargo run -p contactscraft
 ```
 
-### Frontend (`app/`)
-Requires Node.js 18+:
+### Run the Headless CLI / MCP Server
 ```bash
-cd app
-npm install
-npm run dev
+cargo run -p contactscraft-cli -- --help
 ```
 
-Or run both together on macOS/Linux:
+### Workspace Layout
+- `crates/contactscraft-vcard` — vCard 3.0/4.0, CardDAV XML/group, CSV & LinkedIn CSV codecs, deterministic Smart Fill parser.
+- `crates/contactscraft-core` — Canonical models, E.164 normalization, Union-Find dedup & hygiene, Smart Views, mass-deletion guard (`> 25`), 90-day Trash, GFS `.vcf` snapshots, redacted audit diffs.
+- `crates/contactscraft-sync` — Async provider adapters (Google People API, Apple iCloud CardDAV, Microsoft 365 Graph) and 3-way baseline `HubSyncEngine`.
+- `crates/contactscraft-macos` — Isolated macOS-only `Contacts.framework` adapter.
+- `crates/contactscraft-engine` — Command-first engine, SQLite WAL persistence, OS keyring credentials, and sandboxed automation roots.
+- `crates/contactscraft-ui` — Native `egui` / `craft-ui` desktop views.
+- `apps/contactscraft` — Desktop GUI binary.
+- `apps/contactscraft-cli` — Headless CLI and sandboxed MCP server.
+- `xtask/` — Architectural checks and CI gate runner.
+
+## Running Checks & Tests
+
+Before opening a pull request, run the full workspace verification gate:
+
 ```bash
-./start.sh
+cargo xtask ci
 ```
 
-## Running Tests & Verification
-
-Before opening a pull request, run both the backend test suite and the frontend build:
-
-```bash
-# Backend unit & API tests (synthetic data only)
-bridge/.venv/bin/python -m unittest discover -s bridge/tests -v
-
-# Frontend TypeScript check & production build
-cd app && npm run build
-```
+This runs `layer-check`, `lint-rules`, `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 
 ## Contribution Guidelines
-1. **Synthetic Data Only:** All tests and screenshots MUST use 100% synthetic/fake contact data and isolated temporary directories—never real contacts or `bridge/.state/`.
-2. **Never Commit Secrets:** Never commit `.env`, `bridge/.state/`, `credentials.json`, `token.json`, `m365_token_cache.json`, or `.vcf`/`.csv` exports.
-3. **Keep PRs Focused:** Keep changes scoped to a single bug or feature with clear commit messages and updated tests where applicable.
-4. **Sync Safety:** Preserve 3-way baseline echo suppression, single-flight sync locking, `MASS_DELETE_THRESHOLD` guards, and automatic `.vcf` backup snapshots.
+1. **Synthetic Data Only:** All tests, fixtures, and screenshots MUST use 100% synthetic/fake contact data and isolated temporary directories—never real contacts, live OS address books, or local app state.
+2. **Never Commit Secrets:** Never commit `.env`, `credentials.json`, `token.json`, `m365_token_cache.json`, or personal `.vcf`/`.csv` exports.
+3. **Keep PRs Focused:** Keep changes scoped to a single bug or feature with clear commit messages and updated integration tests (`tests/it/main.rs`) where applicable.
+4. **Sync Safety:** Preserve 3-way baseline echo suppression, single-flight sync locking, mass-deletion guards (`> 25`), 90-day Trash retention, and automatic `.vcf` backup snapshots.
