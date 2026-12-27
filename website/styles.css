@@ -271,6 +271,17 @@ code {
   color: var(--text);
 }
 
+.btn-sponsor {
+  background: #be185d;
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.btn-sponsor:hover {
+  background: #9d174d;
+  color: #ffffff;
+}
+
 /* Hero Section */
 
 .hero {

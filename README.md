@@ -13,6 +13,7 @@
   <a href="https://github.com/KernelJock/ContactsCraft/actions/workflows/ci.yml"><img src="https://github.com/KernelJock/ContactsCraft/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="https://github.com/KernelJock/ContactsCraft/releases/latest"><img src="https://img.shields.io/github/v/release/KernelJock/ContactsCraft?display_name=tag&sort=semver" alt="Latest Release" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue" alt="License: MIT / Apache-2.0" /></a>
+  <a href="https://github.com/sponsors/KernelJock"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&amp;logoColor=white" alt="Sponsor ContactsCraft on GitHub" /></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-slate" alt="Platforms: macOS, Windows, Linux" />
 </p>
 
@@ -127,8 +128,15 @@ cargo run --release -p contactscraft-cli -- --help
 
 ---
 
+## Support ContactsCraft
+
+ContactsCraft is 100% free and open-source with no subscriptions or feature paywalls. If it saves you time or helps keep your address books clean, consider supporting ongoing development, code-signing certificates, and cross-platform maintenance via [**GitHub Sponsors**](https://github.com/sponsors/KernelJock).
+
+---
+
 ## Project & Community
 
+- **Sponsor:** [GitHub Sponsors](https://github.com/sponsors/KernelJock)
 - **User Guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - **Architecture, Dev Setup & Tests:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Roadmap:** [ROADMAP.md](ROADMAP.md)

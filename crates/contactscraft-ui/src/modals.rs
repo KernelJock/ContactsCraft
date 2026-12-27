@@ -3356,6 +3356,49 @@ fn render_help_safety_tab(ui: &mut Ui, palette: &ThemePalette) {
     });
 }
 
+const GITHUB_SPONSORS_URL: &str = "https://github.com/sponsors/KernelJock";
+const GITHUB_REPO_URL: &str = "https://github.com/KernelJock/ContactsCraft";
+
+fn render_about_support_card(
+    ui: &mut Ui,
+    ctx: &Context,
+    catalog: &Catalog,
+    palette: &ThemePalette,
+) {
+    card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(catalog.tr("Support ContactsCraft"))
+                .font(semibold_font(12.5))
+                .color(palette.text),
+        );
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(
+                "ContactsCraft is free and open-source with no subscriptions or paywalls. Sponsoring on GitHub helps fund code signing, maintenance, and cross-platform releases.",
+            )
+            .small()
+            .color(palette.text_muted),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, catalog.tr("Sponsor on GitHub"), palette)
+                .on_hover_text(GITHUB_SPONSORS_URL)
+                .clicked()
+            {
+                ctx.open_url(egui::OpenUrl::new_tab(GITHUB_SPONSORS_URL));
+            }
+            if ui
+                .button(catalog.tr("GitHub Repository"))
+                .on_hover_text(GITHUB_REPO_URL)
+                .clicked()
+            {
+                ctx.open_url(egui::OpenUrl::new_tab(GITHUB_REPO_URL));
+            }
+        });
+    });
+}
+
 fn render_help_about_tab(
     ui: &mut Ui,
     ctx: &Context,
@@ -3407,6 +3450,8 @@ fn render_help_about_tab(
             ui.label(RichText::new("Local-only · No telemetry").font(semibold_font(14.0)));
         });
     });
+    ui.add_space(8.0);
+    render_about_support_card(ui, ctx, catalog, palette);
     ui.add_space(8.0);
     help_section_card(
         ui,
