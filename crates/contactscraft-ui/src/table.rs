@@ -1041,7 +1041,7 @@ fn render_welcome_onboarding(ui: &mut Ui, palette: &ThemePalette, out: &mut Tabl
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(
-                            "Local-first contact hub with encrypted credentials, 3-way sync, deduplication, and .vcf backups.",
+                            "Keep all your contacts in one private place — synced, tidy, and automatically backed up.",
                         )
                         .color(palette.text_muted),
                     );
@@ -1058,25 +1058,25 @@ fn render_welcome_onboarding(ui: &mut Ui, palette: &ThemePalette, out: &mut Tabl
                     (
                         ProviderKind::Google,
                         "Google Contacts",
-                        "Browser OAuth2 · Labels, ETags & photos",
+                        "Contacts, labels, and photos",
                         "Connect Google",
                     ),
                     (
                         ProviderKind::M365,
                         "Microsoft 365",
-                        "1-click browser sign-in · Outlook & Exchange",
+                        "Outlook, Exchange, and categories",
                         "Connect Microsoft",
                     ),
                     (
                         ProviderKind::ICloud,
-                        "Apple iCloud CardDAV",
-                        "App-specific password · Direct two-way sync",
+                        "Apple iCloud",
+                        "Sync with your Apple Account",
                         "Connect iCloud",
                     ),
                     (
                         ProviderKind::MacOs,
                         "Local macOS Contacts",
-                        "Zero-setup native Contacts.framework bridge",
+                        "Sync with this Mac's Contacts app",
                         "Connect macOS",
                     ),
                 ];

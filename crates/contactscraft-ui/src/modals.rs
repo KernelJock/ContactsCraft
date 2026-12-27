@@ -2170,9 +2170,9 @@ fn render_oauth_summary(
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(if is_m365 {
-                "Sign in with Microsoft Entra OAuth2 in your browser."
+                "Sign in with your Microsoft account in your browser."
             } else {
-                "Sign in with Google OAuth2 in your browser."
+                "Sign in with your Google account in your browser."
             })
             .small()
             .color(palette.text_muted),
@@ -2458,28 +2458,28 @@ fn render_provider_cards(
             0usize,
             ProviderKind::Google,
             catalog.tr("Google Contacts"),
-            "OAuth2 · Full two-way sync",
+            "Gmail & Google Contacts",
             "Recommended",
         ),
         (
             1usize,
             ProviderKind::M365,
             catalog.tr("Microsoft 365"),
-            "OAuth2 · Outlook & Exchange",
+            "Outlook.com & Microsoft 365",
             "Recommended",
         ),
         (
             0usize,
             ProviderKind::ICloud,
-            catalog.tr("Apple iCloud CardDAV"),
-            "Direct cloud · App-specific password",
+            catalog.tr("Apple iCloud"),
+            "iCloud Contacts & Lists",
             "iCloud",
         ),
         (
             1usize,
             ProviderKind::MacOs,
             catalog.tr("Local macOS Contacts"),
-            "Native Mac address book fallback",
+            "This Mac's Contacts app",
             if macos_connected {
                 "Connected"
             } else {
@@ -2601,9 +2601,8 @@ fn render_add_account_modal(
                             ProviderKind::MacOs => {
                                 ui.label(
                                     RichText::new(
-                                        "Connect your native macOS Contacts app with one click. \
-                                         Mirrored Google, Exchange, and iCloud containers are skipped \
-                                         automatically when direct cloud connectors are enabled.",
+                                        "Sync directly with this Mac's Contacts app. Accounts \
+                                         already connected above are skipped automatically.",
                                     )
                                     .small()
                                     .color(palette.text_muted),

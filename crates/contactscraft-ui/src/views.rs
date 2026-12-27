@@ -48,18 +48,14 @@ fn account_profile_label(profile: AccountProfile) -> &'static str {
 fn provider_description(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::MacOs => {
-            "Native Apple Contacts bridge. Syncs iCloud & On My Mac containers while skipping mirrored cloud accounts when direct connectors are active."
+            "Syncs with this Mac's Contacts app while skipping accounts already connected directly."
         }
-        ProviderKind::ICloud => {
-            "Direct Apple iCloud CardDAV sync with two-way updates, contact photos, and groups."
-        }
-        ProviderKind::Google => {
-            "Google People API OAuth2 two-way sync with labels, ETags, and high-res photos."
-        }
+        ProviderKind::ICloud => "Syncs contacts, photos, and lists with Apple iCloud.",
+        ProviderKind::Google => "Syncs contacts, labels, and photos with Google Contacts.",
         ProviderKind::M365 => {
-            "Microsoft Graph OAuth2 two-way sync for Outlook & Exchange contacts, categories, and photos."
+            "Syncs contacts, categories, and photos with Outlook & Microsoft 365."
         }
-        ProviderKind::Local => "Local-only ContactsCraft hub storage.",
+        ProviderKind::Local => "Stored locally in ContactsCraft.",
     }
 }
 
