@@ -666,11 +666,11 @@ fn render_az_rail(ui: &mut Ui, state: &mut UiState, palette: &ThemePalette) {
     let frame = egui::Frame::NONE
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.divider))
-        .inner_margin(Margin::symmetric(2, 4));
+        .inner_margin(Margin::symmetric(3, 6));
     Panel::right("cc_az_rail")
         .frame(frame)
         .resizable(false)
-        .exact_size(24.0)
+        .exact_size(26.0)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.spacing_mut().button_padding = Vec2::ZERO;

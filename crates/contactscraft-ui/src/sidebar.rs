@@ -60,29 +60,28 @@ fn source_counts(state: &UiState) -> (BTreeMap<String, usize>, usize) {
 
 fn render_brand_header(ui: &mut Ui, catalog: &Catalog, palette: &ThemePalette) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
         paint_app_logo(ui, 26.0);
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(catalog.tr("ContactsCraft"))
-                    .font(semibold_font(14.0))
-                    .color(palette.text),
-            );
-        });
+        ui.label(
+            RichText::new(catalog.tr("ContactsCraft"))
+                .font(semibold_font(14.5))
+                .color(palette.text),
+        );
     });
-    ui.add_space(6.0);
+    ui.add_space(10.0);
     let div_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
     ui.painter()
         .rect_filled(div_rect, CornerRadius::ZERO, palette.divider);
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 }
 
 fn section_kicker(ui: &mut Ui, title: &str, palette: &ThemePalette) {
     ui.label(
-        RichText::new(title.to_ascii_uppercase())
-            .font(semibold_font(10.0))
+        RichText::new(title)
+            .font(FontId::proportional(11.5))
             .color(palette.text_muted),
     );
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
 fn collapsible_section_header(
@@ -114,8 +113,8 @@ fn collapsible_section_header(
         ui.painter().text(
             egui::pos2(icon_rect.right() + 4.0, hdr_rect.center().y),
             Align2::LEFT_CENTER,
-            title.to_ascii_uppercase(),
-            semibold_font(10.0),
+            title,
+            FontId::proportional(11.5),
             if hdr_resp.hovered() {
                 palette.text
             } else {
@@ -149,7 +148,7 @@ fn collapsible_section_header(
             });
         }
     });
-    ui.add_space(2.0);
+    ui.add_space(4.0);
     if toggle_clicked {
         *collapsed = !*collapsed;
     }
@@ -173,7 +172,7 @@ fn nav_row(
 ) {
     let selected = spec.active == &spec.target;
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 31.0), Sense::click());
 
     let bg = if selected {
         palette.raised
@@ -205,7 +204,7 @@ fn nav_row(
         palette.text_muted
     };
     let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 16.0, rect.center().y),
+        egui::pos2(rect.left() + 14.0, rect.center().y),
         Vec2::splat(14.0),
     );
     paint_ui_icon_in_rect(ui, icon_rect, spec.icon, icon_color);
@@ -216,12 +215,12 @@ fn nav_row(
         palette.text_muted
     };
     let font = if selected {
-        semibold_font(12.5)
+        semibold_font(13.0)
     } else {
-        FontId::proportional(12.5)
+        FontId::proportional(13.0)
     };
     ui.painter().text(
-        egui::pos2(icon_rect.right() + 7.0, rect.center().y),
+        egui::pos2(icon_rect.right() + 9.0, rect.center().y),
         Align2::LEFT_CENTER,
         spec.label,
         font,
@@ -297,16 +296,17 @@ pub fn render_sidebar(
     let frame = egui::Frame::NONE
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.divider))
-        .inner_margin(Margin::symmetric(10, 10));
+        .inner_margin(Margin::symmetric(14, 14));
 
     Panel::left("cc_sidebar")
         .frame(frame)
-        .default_size(226.0)
-        .min_size(190.0)
+        .default_size(236.0)
+        .min_size(196.0)
         .show(ui, |ui| {
             render_brand_header(ui, catalog, palette);
 
             ScrollArea::vertical().show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 section_kicker(ui, "Workspace", palette);
                 nav_row(
                     ui,
@@ -387,11 +387,11 @@ pub fn render_sidebar(
                     &mut action,
                 );
 
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 let div_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
                 ui.painter()
                     .rect_filled(div_rect, CornerRadius::ZERO, palette.divider);
-                ui.add_space(8.0);
+                ui.add_space(12.0);
 
                 if collapsible_section_header(
                     ui,
@@ -509,7 +509,7 @@ fn render_sources_section(
     palette: &ThemePalette,
     action: &mut Option<SidebarAction>,
 ) {
-    ui.add_space(10.0);
+    ui.add_space(14.0);
     if collapsible_section_header(
         ui,
         catalog.tr("Sources"),
@@ -543,7 +543,7 @@ fn render_sources_section(
         let selected = state.nav == NavSection::Source(src.clone());
 
         let width = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 31.0), Sense::click());
         let bg = if selected {
             palette.raised
         } else if resp.hovered() {
@@ -565,7 +565,7 @@ fn render_sources_section(
         );
 
         let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 16.0, rect.center().y),
+            egui::pos2(rect.left() + 14.0, rect.center().y),
             Vec2::splat(14.0),
         );
         paint_provider_icon_in_rect(ui, icon_rect, kind, palette);
@@ -593,7 +593,7 @@ fn render_sources_section(
         );
 
         let text_rect = egui::Rect::from_min_max(
-            egui::pos2(icon_rect.right() + 7.0, rect.top()),
+            egui::pos2(icon_rect.right() + 9.0, rect.top()),
             egui::pos2(
                 (pill_rect.left() - 6.0).max(icon_rect.right() + 20.0),
                 rect.bottom(),
@@ -614,9 +614,9 @@ fn render_sources_section(
             egui::Label::new(
                 RichText::new(display_name)
                     .font(if selected {
-                        semibold_font(12.5)
+                        semibold_font(13.0)
                     } else {
-                        FontId::proportional(12.5)
+                        FontId::proportional(13.0)
                     })
                     .color(text_color),
             )
@@ -663,7 +663,7 @@ fn deletable_nav_row(
     palette: &ThemePalette,
 ) -> (bool, bool) {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 31.0), Sense::click());
     let hovered = ui.rect_contains_pointer(rect);
     let bg = if selected {
         palette.raised
@@ -746,13 +746,13 @@ fn deletable_nav_row(
         palette.text_muted
     };
     let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 16.0, rect.center().y),
+        egui::pos2(rect.left() + 14.0, rect.center().y),
         Vec2::splat(14.0),
     );
     paint_ui_icon_in_rect(ui, icon_rect, icon, icon_color);
 
     let text_rect = egui::Rect::from_min_max(
-        egui::pos2(icon_rect.right() + 7.0, rect.top()),
+        egui::pos2(icon_rect.right() + 9.0, rect.top()),
         egui::pos2(right_edge.max(icon_rect.right() + 24.0), rect.bottom()),
     );
     let mut text_ui = ui.new_child(
@@ -770,9 +770,9 @@ fn deletable_nav_row(
         egui::Label::new(
             RichText::new(label)
                 .font(if selected {
-                    semibold_font(12.5)
+                    semibold_font(13.0)
                 } else {
-                    FontId::proportional(12.5)
+                    FontId::proportional(13.0)
                 })
                 .color(text_color),
         )
@@ -828,7 +828,7 @@ fn render_groups_section(
     palette: &ThemePalette,
     action: &mut Option<SidebarAction>,
 ) {
-    ui.add_space(10.0);
+    ui.add_space(14.0);
     if collapsible_section_header(
         ui,
         catalog.tr("Groups & Lists"),

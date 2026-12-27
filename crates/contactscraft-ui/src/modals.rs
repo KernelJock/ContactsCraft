@@ -11,10 +11,12 @@ use contactscraft_engine::{Command, ConflictResolution, ProviderCredentials, Syn
 use egui::{Align2, ComboBox, Context, RichText, ScrollArea, TextEdit, Ui, Window};
 use uuid::Uuid;
 
+use crate::avatar::{AvatarCache, paint_avatar};
 use crate::i18n::Catalog;
 use crate::icons::{
     UiIcon, paint_provider_icon, paint_provider_icon_in_rect, paint_ui_icon_in_rect,
 };
+use crate::sidebar::contact_source_keys;
 use crate::state::{
     ActiveModal, BulkEditDraft, BulkFieldMode, ConfirmAction, ContactDraft, HelpTab, HostAction,
     MergeClusterSelection, MergeTab, NavSection, UiState,
@@ -39,6 +41,7 @@ pub struct ModalOutput {
 pub fn render_modals(
     ctx: &Context,
     state: &mut UiState,
+    avatar_cache: &mut AvatarCache,
     catalog: &Catalog,
     palette: &ThemePalette,
 ) -> ModalOutput {
@@ -50,7 +53,9 @@ pub fn render_modals(
     };
     match state.active_modal.clone() {
         ActiveModal::None => {}
-        ActiveModal::MergeAndFix => render_merge_modal(ctx, state, catalog, palette, &mut out),
+        ActiveModal::MergeAndFix => {
+            render_merge_modal(ctx, state, avatar_cache, catalog, palette, &mut out);
+        }
         ActiveModal::DryRunPreview => render_dry_run_modal(ctx, state, catalog, palette, &mut out),
         ActiveModal::SmartFill => render_smart_fill_modal(ctx, state, catalog, palette, &mut out),
         ActiveModal::BulkEdit => render_bulk_edit_modal(ctx, state, catalog, palette, &mut out),
@@ -116,15 +121,22 @@ fn modal_window<'a>(title: impl Into<egui::WidgetText>, width: f32) -> Window<'a
         .default_width(width)
 }
 
+struct MergeModalCtx<'a> {
+    ctx: &'a Context,
+    avatar_cache: &'a mut AvatarCache,
+    palette: &'a ThemePalette,
+}
+
 fn render_merge_modal(
     ctx: &Context,
     state: &mut UiState,
+    avatar_cache: &mut AvatarCache,
     catalog: &Catalog,
     palette: &ThemePalette,
     out: &mut ModalOutput,
 ) {
     let mut open = true;
-    modal_window(catalog.tr("Merge & Fix"), 780.0)
+    modal_window(catalog.tr("Merge & Fix"), 820.0)
         .open(&mut open)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -199,11 +211,16 @@ fn render_merge_modal(
             ui.separator();
             ui.add_space(4.0);
 
+            let mut mctx = MergeModalCtx {
+                ctx,
+                avatar_cache,
+                palette,
+            };
             ScrollArea::vertical()
-                .max_height(480.0)
+                .max_height(500.0)
                 .show(ui, |ui| match state.merge_tab {
-                    MergeTab::Duplicates => render_duplicates_tab(ui, state, palette, out),
-                    MergeTab::Hygiene => render_hygiene_tab(ui, state, palette, out),
+                    MergeTab::Duplicates => render_duplicates_tab(ui, state, &mut mctx, out),
+                    MergeTab::Hygiene => render_hygiene_tab(ui, state, &mut mctx, out),
                 });
         });
     if !open {
@@ -211,12 +228,239 @@ fn render_merge_modal(
     }
 }
 
+fn format_contact_address_summary(contact: &CanonicalContact) -> Option<String> {
+    let addr = contact.addresses.first()?;
+    if let Some(formatted) = addr.formatted.as_deref().map(str::trim)
+        && !formatted.is_empty()
+    {
+        return Some(formatted.to_owned());
+    }
+    let parts: Vec<&str> = [
+        addr.street.as_deref(),
+        addr.city.as_deref(),
+        addr.state.as_deref(),
+        addr.zip.as_deref(),
+        addr.country.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+fn format_contact_groups_summary(
+    contact: &CanonicalContact,
+    groups: &[contactscraft_core::ContactGroup],
+) -> Option<String> {
+    if contact.groups.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = contact
+        .groups
+        .iter()
+        .filter_map(|gid| {
+            groups
+                .iter()
+                .find(|g| g.id == *gid)
+                .map(|g| g.name.as_str())
+        })
+        .collect();
+    if names.is_empty() {
+        Some(format!("{} assigned", contact.groups.len()))
+    } else {
+        Some(format!("{} ({})", contact.groups.len(), names.join(", ")))
+    }
+}
+
+fn render_provider_badges_row(
+    ui: &mut Ui,
+    source_keys: impl IntoIterator<Item = String>,
+    palette: &ThemePalette,
+) {
+    let mut seen = std::collections::BTreeSet::new();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for src in source_keys {
+            let (badge, fg, bg) = crate::theme::provider_badge_style(&src, palette);
+            if !seen.insert(badge) {
+                continue;
+            }
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            paint_provider_icon_in_rect(ui, rect, provider_kind_from_key(&src), palette);
+            pill_badge(ui, badge, fg, bg, palette.border);
+        }
+    });
+}
+
+fn render_duplicate_member_card(
+    ui: &mut Ui,
+    member: &CanonicalContact,
+    groups: &[contactscraft_core::ContactGroup],
+    sel: &mut MergeClusterSelection,
+    mctx: &mut MergeModalCtx<'_>,
+) {
+    let palette = mctx.palette;
+    let is_primary = sel.primary_id == member.id;
+    let fill = if is_primary {
+        palette.accent_soft
+    } else {
+        palette.panel
+    };
+    let stroke = if is_primary {
+        egui::Stroke::new(1.5, palette.accent)
+    } else {
+        egui::Stroke::new(1.0, palette.border)
+    };
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                paint_avatar(ui, mctx.ctx, mctx.avatar_cache, member, 34.0, palette);
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(contact_display_name(member))
+                            .font(semibold_font(13.5))
+                            .color(palette.text),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let btn_lbl = if is_primary {
+                        "Primary"
+                    } else {
+                        "Set as Primary"
+                    };
+                    let btn_fill = if is_primary {
+                        palette.accent
+                    } else {
+                        palette.control
+                    };
+                    let btn_fg = if is_primary {
+                        palette.on_accent
+                    } else {
+                        palette.text_muted
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(btn_lbl).small().color(btn_fg))
+                                .fill(btn_fill)
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(egui::CornerRadius::same(5)),
+                        )
+                        .clicked()
+                    {
+                        sel.primary_id = member.id;
+                    }
+                });
+            });
+
+            ui.add_space(4.0);
+            let sources = contact_source_keys(member);
+            if !sources.is_empty() {
+                render_provider_badges_row(ui, sources, palette);
+                ui.add_space(2.0);
+            }
+
+            let role_line = [
+                member.title.as_deref().unwrap_or(""),
+                member.company.as_deref().unwrap_or(""),
+            ]
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            ui.label(
+                RichText::new(if role_line.is_empty() {
+                    "No company / title"
+                } else {
+                    &role_line
+                })
+                .small()
+                .color(palette.text_muted),
+            );
+
+            let emails = member
+                .emails
+                .iter()
+                .map(|e| e.email.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let phones = member
+                .phones
+                .iter()
+                .map(|p| p.number.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "Emails: {}",
+                        if emails.is_empty() { "—" } else { &emails }
+                    ))
+                    .small()
+                    .color(palette.text),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "Phones: {}",
+                        if phones.is_empty() { "—" } else { &phones }
+                    ))
+                    .small()
+                    .color(palette.text),
+                )
+                .truncate(),
+            );
+            if let Some(addr) = format_contact_address_summary(member) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Address: {addr}"))
+                            .small()
+                            .color(palette.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
+            if let Some(grp) = format_contact_groups_summary(member, groups) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Groups: {grp}"))
+                            .small()
+                            .color(palette.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
+            if let Some(note) = member.notes.as_deref().filter(|s| !s.trim().is_empty()) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("“{}”", note.trim()))
+                            .small()
+                            .italics()
+                            .color(palette.text_muted),
+                    )
+                    .truncate(),
+                );
+            }
+        });
+}
+
 fn render_duplicates_tab(
     ui: &mut Ui,
     state: &mut UiState,
-    palette: &ThemePalette,
+    mctx: &mut MergeModalCtx<'_>,
     out: &mut ModalOutput,
 ) {
+    let palette = mctx.palette;
     if state.duplicates.is_empty() {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
@@ -236,6 +480,7 @@ fn render_duplicates_tab(
     }
 
     let clusters = state.duplicates.clone();
+    let groups = state.groups.clone();
     for cluster in &clusters {
         let members: Vec<CanonicalContact> = cluster
             .contacts
@@ -296,183 +541,26 @@ fn render_duplicates_tab(
                     }
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             // Side-by-side comparison cards (wrapped in rows of up to 3 so 4th+ members are never hidden)
             for chunk in members.chunks(3) {
                 let cols_count = chunk.len();
                 ui.columns(cols_count, |cols| {
                     for (idx, m) in chunk.iter().enumerate() {
-                        let is_primary = sel.primary_id == m.id;
-                        let fill = if is_primary {
-                            palette.accent_soft
-                        } else {
-                            palette.panel
-                        };
-                        let stroke = if is_primary {
-                            egui::Stroke::new(1.5, palette.accent)
-                        } else {
-                            egui::Stroke::new(1.0, palette.border)
-                        };
-                        egui::Frame::NONE
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(egui::CornerRadius::same(9))
-                            .inner_margin(egui::Margin::same(10))
-                            .show(&mut cols[idx], |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(contact_display_name(m))
-                                                .font(semibold_font(13.0))
-                                                .color(palette.text),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let btn_lbl =
-                                                if is_primary { "Primary" } else { "Set Primary" };
-                                            let btn_fill = if is_primary {
-                                                palette.accent
-                                            } else {
-                                                palette.control
-                                            };
-                                            let btn_fg = if is_primary {
-                                                palette.on_accent
-                                            } else {
-                                                palette.text_muted
-                                            };
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(btn_lbl)
-                                                            .small()
-                                                            .color(btn_fg),
-                                                    )
-                                                    .fill(btn_fill)
-                                                    .stroke(egui::Stroke::NONE)
-                                                    .corner_radius(egui::CornerRadius::same(5)),
-                                                )
-                                                .clicked()
-                                            {
-                                                sel.primary_id = m.id;
-                                            }
-                                        },
-                                    );
-                                });
-
-                                ui.horizontal_wrapped(|ui| {
-                                    for src in m.links.keys().take(3) {
-                                        let (badge, fg, bg) =
-                                            crate::theme::provider_badge_style(src, palette);
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(14.0, 14.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        paint_provider_icon_in_rect(
-                                            ui,
-                                            rect,
-                                            provider_kind_from_key(src),
-                                            palette,
-                                        );
-                                        pill_badge(ui, badge, fg, bg, palette.border);
-                                    }
-                                    if m.avatar_bytes.is_some() {
-                                        pill_badge(
-                                            ui,
-                                            "Has Photo",
-                                            palette.good,
-                                            palette.good_soft,
-                                            palette.border,
-                                        );
-                                    }
-                                });
-
-                                let role_line = [
-                                    m.title.as_deref().unwrap_or(""),
-                                    m.company.as_deref().unwrap_or(""),
-                                ]
-                                .into_iter()
-                                .filter(|s| !s.trim().is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" · ");
-                                ui.label(
-                                    RichText::new(if role_line.is_empty() {
-                                        "No company / title"
-                                    } else {
-                                        &role_line
-                                    })
-                                    .small()
-                                    .color(palette.text_muted),
-                                );
-
-                                let emails = m
-                                    .emails
-                                    .iter()
-                                    .map(|e| e.email.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                let phones = m
-                                    .phones
-                                    .iter()
-                                    .map(|p| p.number.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Email: {}",
-                                        if emails.is_empty() { "—" } else { &emails }
-                                    ))
-                                    .small()
-                                    .color(palette.text),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Phone: {}",
-                                        if phones.is_empty() { "—" } else { &phones }
-                                    ))
-                                    .small()
-                                    .color(palette.text),
-                                );
-                                if !m.groups.is_empty() {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Groups: {} assigned",
-                                            m.groups.len()
-                                        ))
-                                        .small()
-                                        .color(palette.text_muted),
-                                    );
-                                }
-                                if let Some(note) =
-                                    m.notes.as_deref().filter(|s| !s.trim().is_empty())
-                                {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("“{}”", note.trim()))
-                                                .small()
-                                                .italics()
-                                                .color(palette.text_muted),
-                                        )
-                                        .truncate(),
-                                    );
-                                }
-                            });
+                        render_duplicate_member_card(&mut cols[idx], m, &groups, sel, mctx);
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
 
             // Per-field "Choose what to keep" selector when members differ
-            render_merge_field_choices(ui, &members, sel, palette);
+            render_merge_field_choices(ui, &members, sel, mctx);
 
             // Merged Result Preview bar
-            render_merged_preview_bar(ui, &members, sel, palette);
+            render_merged_preview_bar(ui, &members, sel, mctx);
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
     }
 }
 
@@ -495,8 +583,9 @@ fn render_merge_field_choices(
     ui: &mut Ui,
     members: &[CanonicalContact],
     sel: &mut MergeClusterSelection,
-    palette: &ThemePalette,
+    mctx: &mut MergeModalCtx<'_>,
 ) {
+    let palette = mctx.palette;
     let distinct_names: Vec<(Uuid, String)> = distinct_by_lower(members, |m| {
         let n = contact_display_name(m);
         (!n.is_empty() && n != "Unnamed").then_some(n)
@@ -515,7 +604,15 @@ fn render_merge_field_choices(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     });
-    if distinct_names.len() <= 1 && distinct_companies.len() <= 1 && distinct_titles.len() <= 1 {
+    let photo_members: Vec<&CanonicalContact> = members
+        .iter()
+        .filter(|m| m.avatar_bytes.is_some())
+        .collect();
+    if distinct_names.len() <= 1
+        && distinct_companies.len() <= 1
+        && distinct_titles.len() <= 1
+        && photo_members.len() <= 1
+    {
         return;
     }
 
@@ -556,6 +653,45 @@ fn render_merge_field_choices(
                 sel.primary_id,
                 palette,
             );
+        }
+        if photo_members.len() > 1 {
+            let active_photo_id = sel.avatar_owner_id.unwrap_or_else(|| {
+                if photo_members.iter().any(|m| m.id == sel.primary_id) {
+                    sel.primary_id
+                } else {
+                    photo_members[0].id
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Photo:").small().color(palette.text_muted));
+                for pm in &photo_members {
+                    let is_active = active_photo_id == pm.id;
+                    paint_avatar(ui, mctx.ctx, mctx.avatar_cache, pm, 20.0, palette);
+                    let fill = if is_active {
+                        palette.accent
+                    } else {
+                        palette.control
+                    };
+                    let fg = if is_active {
+                        palette.on_accent
+                    } else {
+                        palette.text
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(contact_display_name(pm)).small().color(fg),
+                            )
+                            .fill(fill)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        sel.avatar_owner_id = Some(pm.id);
+                    }
+                }
+            });
         }
     });
 }
@@ -641,8 +777,9 @@ fn render_merged_preview_bar(
     ui: &mut Ui,
     members: &[CanonicalContact],
     sel: &MergeClusterSelection,
-    palette: &ThemePalette,
+    mctx: &mut MergeModalCtx<'_>,
 ) {
+    let palette = mctx.palette;
     let primary = members
         .iter()
         .find(|m| m.id == sel.primary_id)
@@ -650,6 +787,12 @@ fn render_merged_preview_bar(
     let name_src = sel
         .name_source_id
         .and_then(|id| members.iter().find(|m| m.id == id))
+        .unwrap_or(primary);
+    let avatar_src = sel
+        .avatar_owner_id
+        .and_then(|id| members.iter().find(|m| m.id == id))
+        .or_else(|| primary.avatar_bytes.is_some().then_some(primary))
+        .or_else(|| members.iter().find(|m| m.avatar_bytes.is_some()))
         .unwrap_or(primary);
     let company = sel
         .company_source_id
@@ -678,54 +821,228 @@ fn render_merged_preview_bar(
         })
         .filter(|s| !s.is_empty())
         .collect();
+    let total_groups: std::collections::HashSet<Uuid> = members
+        .iter()
+        .flat_map(|m| m.groups.iter().copied())
+        .collect();
+    let distinct_notes: std::collections::HashSet<String> = members
+        .iter()
+        .filter_map(|m| m.notes.as_deref().map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let combined_sources: Vec<String> = members.iter().flat_map(contact_source_keys).collect();
 
     ui.add_space(6.0);
     egui::Frame::NONE
         .fill(palette.good_soft)
         .stroke(egui::Stroke::new(1.0, palette.border))
         .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
+                paint_avatar(ui, mctx.ctx, mctx.avatar_cache, avatar_src, 22.0, palette);
                 ui.label(
-                    RichText::new("MERGED RESULT:")
+                    RichText::new("MERGED PREVIEW:")
                         .font(semibold_font(10.5))
                         .color(palette.good),
                 );
                 ui.label(
                     RichText::new(contact_display_name(name_src))
-                        .font(semibold_font(12.0))
+                        .font(semibold_font(12.5))
                         .color(palette.text),
                 );
-                if let Some(c) = company.filter(|s| !s.trim().is_empty()) {
+                let role_summary = [title.unwrap_or(""), company.unwrap_or("")]
+                    .into_iter()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if !role_summary.is_empty() {
                     ui.label(
-                        RichText::new(format!("· {c}"))
+                        RichText::new(role_summary)
                             .small()
                             .color(palette.text_muted),
                     );
                 }
-                if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
-                    ui.label(
-                        RichText::new(format!("({t})"))
-                            .small()
-                            .color(palette.text_muted),
-                    );
+                if !combined_sources.is_empty() {
+                    render_provider_badges_row(ui, combined_sources, palette);
                 }
-                ui.label(
-                    RichText::new(format!(
-                        "· {} email(s) · {} phone(s) preserved",
-                        total_emails.len(),
-                        total_phones.len()
-                    ))
-                    .small()
-                    .color(palette.text_muted),
+                let mut counts = format!(
+                    "{} email(s) · {} phone(s)",
+                    total_emails.len(),
+                    total_phones.len()
                 );
+                if !total_groups.is_empty() {
+                    counts.push_str(&format!(" · {} group(s)", total_groups.len()));
+                }
+                ui.label(RichText::new(counts).small().color(palette.text_muted));
             });
+            if distinct_notes.len() > 1 {
+                ui.label(
+                    RichText::new("Combined distinct notes")
+                        .small()
+                        .color(palette.accent_text),
+                );
+            }
         });
 }
 
-fn render_hygiene_tab(ui: &mut Ui, state: &UiState, palette: &ThemePalette, out: &mut ModalOutput) {
+fn render_hygiene_issue_card(
+    ui: &mut Ui,
+    issue: &contactscraft_core::HygieneIssue,
+    contact: Option<&CanonicalContact>,
+    mctx: &mut MergeModalCtx<'_>,
+    out: &mut ModalOutput,
+) {
+    let palette = mctx.palette;
+    let (tag_label, tag_fg, tag_bg, cta_label, is_danger) = match issue.issue_type {
+        HygieneIssueType::DuplicateFields => (
+            "Duplicate Fields",
+            palette.accent_text,
+            palette.accent_soft,
+            "Remove Duplicates",
+            false,
+        ),
+        HygieneIssueType::UnformattedPhones => (
+            "Phone Format",
+            palette.warn,
+            palette.warn_soft,
+            "Format Phone",
+            false,
+        ),
+        HygieneIssueType::EmptyStub => (
+            "Empty Stub",
+            palette.bad,
+            palette.bad_soft,
+            "Move to Trash",
+            true,
+        ),
+    };
+    let fallback;
+    let avatar_contact = match contact {
+        Some(c) => c,
+        None => {
+            fallback = CanonicalContact {
+                id: issue.contact_id,
+                first_name: issue.contact_name.clone(),
+                ..CanonicalContact::default()
+            };
+            &fallback
+        }
+    };
+
+    subtle_card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            paint_avatar(
+                ui,
+                mctx.ctx,
+                mctx.avatar_cache,
+                avatar_contact,
+                36.0,
+                palette,
+            );
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(&issue.contact_name)
+                            .font(semibold_font(13.5))
+                            .color(palette.text),
+                    );
+                    pill_badge(ui, tag_label, tag_fg, tag_bg, palette.border);
+                    if let Some(c) = contact {
+                        let sources = contact_source_keys(c);
+                        if !sources.is_empty() {
+                            render_provider_badges_row(ui, sources, palette);
+                        }
+                    }
+                });
+                if let Some(c) = contact {
+                    let role = [
+                        c.title.as_deref().unwrap_or(""),
+                        c.company.as_deref().unwrap_or(""),
+                    ]
+                    .into_iter()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    if !role.is_empty() {
+                        ui.label(RichText::new(role).small().color(palette.text_muted));
+                    }
+                    let emails = c
+                        .emails
+                        .iter()
+                        .map(|e| e.email.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let phones = c
+                        .phones
+                        .iter()
+                        .map(|p| p.number.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if !emails.is_empty() || !phones.is_empty() {
+                        let details_line = [
+                            (!emails.is_empty()).then(|| format!("Emails: {emails}")),
+                            (!phones.is_empty()).then(|| format!("Phones: {phones}")),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(details_line)
+                                    .small()
+                                    .color(palette.text_muted),
+                            )
+                            .truncate(),
+                        );
+                    }
+                }
+                ui.label(RichText::new(&issue.summary).small().color(palette.text));
+                if !issue.details.trim().is_empty() {
+                    ui.label(
+                        RichText::new(&issue.details)
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let clicked = if is_danger {
+                    danger_button(ui, cta_label, palette).clicked()
+                } else {
+                    primary_button(ui, cta_label, palette).clicked()
+                };
+                if clicked {
+                    out.commands.push(Command::ApplyHygieneFix {
+                        contact_id: issue.contact_id,
+                        issue_type: issue.issue_type,
+                    });
+                }
+                if let Some(c) = contact
+                    && ui.button("Inspect").clicked()
+                {
+                    out.open_inspector = Some(ContactDraft::from_contact(c));
+                    out.close = true;
+                }
+            });
+        });
+    });
+}
+
+fn render_hygiene_tab(
+    ui: &mut Ui,
+    state: &UiState,
+    mctx: &mut MergeModalCtx<'_>,
+    out: &mut ModalOutput,
+) {
+    let palette = mctx.palette;
     if state.hygiene.is_empty() {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
@@ -744,66 +1061,9 @@ fn render_hygiene_tab(ui: &mut Ui, state: &UiState, palette: &ThemePalette, out:
         return;
     }
     for issue in &state.hygiene {
-        let (tag_label, tag_fg, tag_bg, cta_label, is_danger) = match issue.issue_type {
-            HygieneIssueType::DuplicateFields => (
-                "Duplicate Fields",
-                palette.accent_text,
-                palette.accent_soft,
-                "Remove Duplicates",
-                false,
-            ),
-            HygieneIssueType::UnformattedPhones => (
-                "Phone Format",
-                palette.warn,
-                palette.warn_soft,
-                "Format Phone",
-                false,
-            ),
-            HygieneIssueType::EmptyStub => (
-                "Empty Stub",
-                palette.bad,
-                palette.bad_soft,
-                "Move to Trash",
-                true,
-            ),
-        };
-        subtle_card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&issue.contact_name)
-                                .font(semibold_font(13.0))
-                                .color(palette.text),
-                        );
-                        pill_badge(ui, tag_label, tag_fg, tag_bg, palette.border);
-                    });
-                    ui.label(RichText::new(&issue.summary).small().color(palette.text));
-                    if !issue.details.trim().is_empty() {
-                        ui.label(
-                            RichText::new(&issue.details)
-                                .small()
-                                .color(palette.text_muted),
-                        );
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let clicked = if is_danger {
-                        danger_button(ui, cta_label, palette).clicked()
-                    } else {
-                        primary_button(ui, cta_label, palette).clicked()
-                    };
-                    if clicked {
-                        out.commands.push(Command::ApplyHygieneFix {
-                            contact_id: issue.contact_id,
-                            issue_type: issue.issue_type,
-                        });
-                    }
-                });
-            });
-        });
-        ui.add_space(6.0);
+        let contact = state.contacts.iter().find(|c| c.id == issue.contact_id);
+        render_hygiene_issue_card(ui, issue, contact, mctx, out);
+        ui.add_space(8.0);
     }
 }
 

@@ -50,7 +50,7 @@ craft-dav = { git = "https://github.com/storytold/craft-libs", rev = "0b4a2d362e
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "0b4a2d362efb9078cb262a9479f45adb9889df79" }
 craft-settings = { git = "https://github.com/storytold/craft-libs", rev = "0b4a2d362efb9078cb262a9479f45adb9889df79" }
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "0b4a2d362efb9078cb262a9479f45adb9889df79" }
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "0b4a2d362efb9078cb262a9479f45adb9889df79" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "0b4a2d362efb9078cb262a9479f45adb9889df79", features = ["system_fonts"] }
 
 # Foundation crates
 base64 = "0.23"

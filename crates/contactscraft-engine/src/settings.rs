@@ -4,7 +4,11 @@ pub use craft_settings::{Location as SettingsLocation, SettingsStore};
 use serde::{Deserialize, Serialize};
 
 const fn default_inspector_width() -> u32 {
-    360
+    396
+}
+
+fn default_interface_font() -> String {
+    "system".to_owned()
 }
 
 /// Persisted display and backup preferences for ContactsCraft.
@@ -12,6 +16,8 @@ const fn default_inspector_width() -> u32 {
 #[serde(default)]
 pub struct AppPrefs {
     pub theme: String,
+    #[serde(default = "default_interface_font")]
+    pub interface_font: String,
     pub density: String,
     pub name_format: String,
     pub visible_columns: Vec<String>,
@@ -28,6 +34,7 @@ impl Default for AppPrefs {
     fn default() -> Self {
         Self {
             theme: "auto".to_owned(),
+            interface_font: default_interface_font(),
             density: "comfy".to_owned(),
             name_format: "first_last".to_owned(),
             visible_columns: vec![

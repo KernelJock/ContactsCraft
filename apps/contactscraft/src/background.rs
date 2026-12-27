@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use contactscraft_core::ProviderKind;
 use contactscraft_engine::{
     Command, CommandOutput, CredentialStore, DesktopCredentialStore, Engine,
+    InMemoryCredentialStore,
 };
 use contactscraft_sync::{
     LoopbackOAuthListener, PkcePair, ProviderCredentials, TokenExchangeParams,
@@ -64,15 +65,34 @@ fn emit_event(
     egui_ctx.request_repaint();
 }
 
+fn open_desktop_creds(creds_path: &Path, use_keychain: bool) -> DesktopCredentialStore {
+    if use_keychain {
+        DesktopCredentialStore::open(creds_path.to_path_buf())
+    } else {
+        DesktopCredentialStore::open_file_only(creds_path.to_path_buf())
+    }
+}
+
+/// Configuration for spawning the background sync worker.
+pub struct BackgroundSyncConfig {
+    pub db_path: PathBuf,
+    pub backup_dir: PathBuf,
+    pub creds_path: PathBuf,
+    pub use_keychain: bool,
+    pub egui_ctx: eframe::egui::Context,
+}
+
 impl BackgroundSyncHandle {
-    /// Start the background sync worker targeting `db_path` and `backup_dir`.
+    /// Start the background sync worker targeting `config.db_path` and `config.backup_dir`.
     #[must_use]
-    pub fn spawn(
-        db_path: PathBuf,
-        backup_dir: PathBuf,
-        creds_path: PathBuf,
-        egui_ctx: eframe::egui::Context,
-    ) -> Self {
+    pub fn spawn(config: BackgroundSyncConfig) -> Self {
+        let BackgroundSyncConfig {
+            db_path,
+            backup_dir,
+            creds_path,
+            use_keychain,
+            egui_ctx,
+        } = config;
         let (cmd_tx, cmd_rx) = mpsc::channel::<BackgroundSyncCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BackgroundSyncEvent>();
 
@@ -106,6 +126,7 @@ impl BackgroundSyncHandle {
                                 db_path: &db_path,
                                 backup_dir: &backup_dir,
                                 creds_path: &creds_path,
+                                use_keychain,
                                 evt_tx: &evt_tx,
                                 egui_ctx: &egui_ctx,
                             };
@@ -135,25 +156,26 @@ impl BackgroundSyncHandle {
                                         );
                                         return;
                                     };
-                                    run_oauth_once(
-                                        &oauth_rt,
-                                        &oauth_db_path,
-                                        &oauth_backup_dir,
-                                        &oauth_creds_path,
-                                        params,
-                                        &oauth_evt_tx,
-                                        &oauth_egui_ctx,
-                                    );
+                                    let job = OAuthJobCtx {
+                                        rt: &oauth_rt,
+                                        db_path: &oauth_db_path,
+                                        backup_dir: &oauth_backup_dir,
+                                        creds_path: &oauth_creds_path,
+                                        use_keychain,
+                                        evt_tx: &oauth_evt_tx,
+                                        egui_ctx: &oauth_egui_ctx,
+                                    };
+                                    run_oauth_once(&job, params);
                                 });
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if is_auto_sync_due(&db_path, &backup_dir, &creds_path, last_auto_sync)
-                            {
+                            if is_auto_sync_due(&db_path, &backup_dir, last_auto_sync) {
                                 let ctx = SyncJobCtx {
                                     rt: &rt,
                                     db_path: &db_path,
                                     backup_dir: &backup_dir,
                                     creds_path: &creds_path,
+                                    use_keychain,
                                     evt_tx: &evt_tx,
                                     egui_ctx: &egui_ctx,
                                 };
@@ -205,14 +227,13 @@ impl Drop for BackgroundSyncHandle {
 fn is_auto_sync_due(
     db_path: &Path,
     backup_dir: &Path,
-    creds_path: &Path,
     last_auto_sync: Option<DateTime<Utc>>,
 ) -> bool {
     let Ok(mut engine) = Engine::open(
         db_path,
         backup_dir.to_path_buf(),
         None,
-        Box::new(DesktopCredentialStore::open(creds_path.to_path_buf())),
+        Box::new(InMemoryCredentialStore::default()),
     ) else {
         return false;
     };
@@ -233,24 +254,24 @@ fn is_auto_sync_due(
     }
 }
 
-fn run_oauth_once(
-    rt: &tokio::runtime::Runtime,
-    db_path: &Path,
-    backup_dir: &Path,
-    creds_path: &Path,
-    params: OAuthStartParams,
-    evt_tx: &Sender<BackgroundSyncEvent>,
-    egui_ctx: &eframe::egui::Context,
-) {
-    let result = rt.block_on(execute_oauth_flow(
-        db_path, backup_dir, creds_path, &params, evt_tx, egui_ctx,
-    ));
+struct OAuthJobCtx<'a> {
+    rt: &'a tokio::runtime::Runtime,
+    db_path: &'a Path,
+    backup_dir: &'a Path,
+    creds_path: &'a Path,
+    use_keychain: bool,
+    evt_tx: &'a Sender<BackgroundSyncEvent>,
+    egui_ctx: &'a eframe::egui::Context,
+}
+
+fn run_oauth_once(job: &OAuthJobCtx<'_>, params: OAuthStartParams) {
+    let result = job.rt.block_on(execute_oauth_flow(job, &params));
     match result {
         Ok(msg) => {
             crate::logging::log_info(&format!("OAuth completed: {msg}"));
             emit_event(
-                evt_tx,
-                egui_ctx,
+                job.evt_tx,
+                job.egui_ctx,
                 BackgroundSyncEvent::OAuthCompleted {
                     account_id: params.account_id,
                     message: msg,
@@ -259,18 +280,18 @@ fn run_oauth_once(
         }
         Err(err) => {
             crate::logging::log_error(&format!("OAuth failed: {err}"));
-            emit_event(evt_tx, egui_ctx, BackgroundSyncEvent::OAuthFailed(err));
+            emit_event(
+                job.evt_tx,
+                job.egui_ctx,
+                BackgroundSyncEvent::OAuthFailed(err),
+            );
         }
     }
 }
 
 async fn execute_oauth_flow(
-    db_path: &Path,
-    backup_dir: &Path,
-    creds_path: &Path,
+    job: &OAuthJobCtx<'_>,
     params: &OAuthStartParams,
-    evt_tx: &Sender<BackgroundSyncEvent>,
-    egui_ctx: &eframe::egui::Context,
 ) -> Result<String, String> {
     let listener = match params.provider {
         ProviderKind::M365 => LoopbackOAuthListener::bind_localhost_root().await,
@@ -303,7 +324,11 @@ async fn execute_oauth_flow(
         params.provider.as_key(),
         params.account_id
     ));
-    emit_event(evt_tx, egui_ctx, BackgroundSyncEvent::OpenUrl(auth_url));
+    emit_event(
+        job.evt_tx,
+        job.egui_ctx,
+        BackgroundSyncEvent::OpenUrl(auth_url),
+    );
     let code = listener
         .wait_for_code(&pkce.state, Duration::from_secs(300))
         .await
@@ -348,16 +373,16 @@ async fn execute_oauth_flow(
         fetched_email.is_some()
     ));
 
-    let mut store = DesktopCredentialStore::open(creds_path.to_path_buf());
+    let mut store = open_desktop_creds(job.creds_path, job.use_keychain);
     store
         .set(&params.account_id, creds)
         .map_err(|e| e.to_string())?;
 
     if let Ok(mut engine) = Engine::open(
-        db_path,
-        backup_dir.to_path_buf(),
+        job.db_path,
+        job.backup_dir.to_path_buf(),
         None,
-        Box::new(DesktopCredentialStore::open(creds_path.to_path_buf())),
+        Box::new(open_desktop_creds(job.creds_path, job.use_keychain)),
     ) && let Ok(CommandOutput::Accounts { accounts }) = engine.dispatch(Command::ListAccounts)
         && let Some(mut acc) = accounts.iter().find(|a| a.id == params.account_id).cloned()
     {
@@ -398,6 +423,7 @@ struct SyncJobCtx<'a> {
     db_path: &'a Path,
     backup_dir: &'a Path,
     creds_path: &'a Path,
+    use_keychain: bool,
     evt_tx: &'a Sender<BackgroundSyncEvent>,
     egui_ctx: &'a eframe::egui::Context,
 }
@@ -416,7 +442,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
         ctx.db_path,
         ctx.backup_dir.to_path_buf(),
         None,
-        Box::new(DesktopCredentialStore::open(ctx.creds_path.to_path_buf())),
+        Box::new(open_desktop_creds(ctx.creds_path, ctx.use_keychain)),
     ) {
         Ok(e) => e,
         Err(err) => {

@@ -1541,3 +1541,94 @@ fn undo_redo_bulk_phone_normalization_and_filtered_exports()
     fs::remove_dir_all(&base)?;
     Ok(())
 }
+
+#[test]
+fn keyring_cache_caches_reads_and_short_circuits_after_denial()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_engine::{
+        CredentialStore, DesktopCredentialStore, KeyringBackend, KeyringCache,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let cache = Arc::new(KeyringCache::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    // Successful read is cached; subsequent reads do not invoke the underlying keyring loader.
+    let v1 = cache.get_secret("vault-ok", || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Some("{\"a\":1}".to_owned()))
+    })?;
+    let v2 = cache.get_secret("vault-ok", || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Some("{\"a\":2}".to_owned()))
+    })?;
+    assert_eq!(v1.as_deref(), Some("{\"a\":1}"));
+    assert_eq!(v2.as_deref(), Some("{\"a\":1}"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Writes and deletes update the cache without triggering a fresh read.
+    cache.set_secret("vault-ok", "{\"a\":3}", || Ok(()))?;
+    let v3 = cache.get_secret("vault-ok", || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    })?;
+    assert_eq!(v3.as_deref(), Some("{\"a\":3}"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    cache.delete_secret("vault-ok", || Ok(()))?;
+    let v4 = cache.get_secret("vault-ok", || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Some("stale".to_owned()))
+    })?;
+    assert_eq!(v4, None);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // After a Keychain denial error, repeated DesktopCredentialStore opens short-circuit without
+    // prompting the OS Keychain again and cleanly fall back to the local file store.
+    #[derive(Debug)]
+    struct DeniedKeyring {
+        cache: Arc<KeyringCache>,
+        attempts: Arc<AtomicUsize>,
+    }
+    impl KeyringBackend for DeniedKeyring {
+        fn get_secret(&self) -> Result<Option<String>, String> {
+            self.cache.get_secret("vault-denied", || {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                Err("User interaction is not allowed".to_owned())
+            })
+        }
+        fn set_secret(&self, _payload: &str) -> Result<(), String> {
+            Err("denied".to_owned())
+        }
+        fn delete_secret(&self) -> Result<(), String> {
+            Err("denied".to_owned())
+        }
+    }
+
+    let base = make_temp_dir("keyring-circuit-breaker")?;
+    let creds_file = base.join("credentials.json");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    for _ in 0..5 {
+        let store = DesktopCredentialStore::open_with_backend(
+            creds_file.clone(),
+            Box::new(DeniedKeyring {
+                cache: Arc::clone(&cache),
+                attempts: Arc::clone(&attempts),
+            }),
+        );
+        assert_eq!(store.backend_name(), "Local File (0600)");
+    }
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "denied keychain must not be prompted repeatedly"
+    );
+
+    // Explicit file-only mode never touches Keychain.
+    let file_only = DesktopCredentialStore::open_file_only(creds_file);
+    assert_eq!(file_only.backend_name(), "Local File (0600)");
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}

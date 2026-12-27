@@ -665,6 +665,100 @@ fn inspector_width_remains_fixed_across_pointer_moves() -> Result<(), Box<dyn st
 }
 
 #[test]
+fn inspector_never_overflows_or_shifts_with_long_fields_and_account_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{
+        AccountConfig, AccountProfile, ProviderKind, ProviderLink, SyncDirection,
+    };
+    use std::collections::BTreeMap;
+
+    let mut app = seeded_app()?;
+    app.dispatch(Command::AddAccount {
+        account: AccountConfig {
+            id: "m365-long".to_owned(),
+            name: "Microsoft 365 (very.long.corporate.address@example.org)".to_owned(),
+            provider: ProviderKind::M365,
+            enabled: true,
+            sync_direction: SyncDirection::TwoWay,
+            auto_sync_minutes: 15,
+            account_profile: AccountProfile::Work,
+            scoped_groups: Vec::new(),
+            account_email: Some("very.long.corporate.address@example.org".to_owned()),
+            last_error: None,
+        },
+    })?;
+    let mut links = BTreeMap::new();
+    links.insert(
+        "m365-long".to_owned(),
+        ProviderLink {
+            provider: ProviderKind::M365,
+            remote_id: "remote-123".to_owned(),
+            etag: Some("W/\"long-etag-value-1234567890\"".to_owned()),
+            last_synced_hash: None,
+            last_synced_avatar_hash: None,
+            last_pushed_photo_hash: None,
+            last_pushed_at: None,
+            raw_vcard: None,
+            read_only: false,
+            read_only_reason: None,
+            metadata: BTreeMap::new(),
+        },
+    );
+    let long_contact = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Michelle".to_owned(),
+        last_name: "Hoddinott-Vanderbilt".to_owned(),
+        emails: vec![EmailEntry {
+            label: "Work".to_owned(),
+            email: "michelle.hoddinott.longaddress@example.org".to_owned(),
+        }],
+        phones: vec![PhoneEntry {
+            label: "Mobile".to_owned(),
+            number: "+17092472312".to_owned(),
+            country_code: Some("US".to_owned()),
+        }],
+        links,
+        ..CanonicalContact::default()
+    };
+    app.dispatch(Command::CreateContact {
+        contact: Box::new(long_contact.clone()),
+    })?;
+
+    let catalog = contactscraft_ui::Catalog::english();
+    let palette = contactscraft_ui::resolve_palette(Mode::Light, RowDensity::Comfy);
+    let mut avatars = contactscraft_ui::AvatarCache::default();
+    app.ui_state_mut().inspector_width = 360.0;
+    app.ui_state_mut().inspector =
+        Some(contactscraft_ui::ContactDraft::from_contact(&long_contact));
+
+    let ctx = Context::default();
+    for _ in 0..4 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0))),
+            ..RawInput::default()
+        };
+        let mut reserved = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            let before = ui.available_width();
+            contactscraft_ui::inspector::render_inspector(
+                ui,
+                app.ui_state_mut(),
+                &mut avatars,
+                &catalog,
+                &palette,
+            );
+            reserved = before - ui.available_width();
+        });
+        out.textures_delta.clear();
+        assert!(
+            (reserved - 360.0).abs() <= 2.0,
+            "inspector reserved {reserved}px instead of exact 360px (overflow would overlap table)"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn sources_column_filter_by_account_and_edit_credentials_prefills_m365_client_id()
 -> Result<(), Box<dyn std::error::Error>> {
     use contactscraft_core::{
@@ -805,13 +899,16 @@ fn short_source_badge_label_and_inspector_width_prefs() -> Result<(), Box<dyn st
     let mut app = ContactsCraftApp::new(Engine::new());
     app.ui_state_mut().inspector_width = 480.0;
     app.ui_state_mut().onboarding_completed = true;
+    app.ui_state_mut().ui_font = contactscraft_ui::UiFont::Inter;
     let prefs = app.export_prefs();
     assert_eq!(prefs.inspector_width, 480);
     assert!(prefs.onboarding_completed);
+    assert_eq!(prefs.interface_font, "inter");
     let mut restored = ContactsCraftApp::new(Engine::new());
     restored.apply_prefs(&prefs);
     assert!((restored.ui_state().inspector_width - 480.0).abs() < f32::EPSILON);
     assert!(restored.ui_state().onboarding_completed);
+    assert_eq!(restored.ui_state().ui_font, contactscraft_ui::UiFont::Inter);
 
     // Verify First-Run Safety Wizard, Conflict Resolution, and QR Code modals render cleanly.
     let qr_contact = seeded_app()?.ui_state().contacts[0].clone();

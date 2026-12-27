@@ -1,4 +1,4 @@
-//! Sleek top header bar matching V1: unified search + ⌘K, Exports, Imports, Sync pill, Settings popover, and primary + New CTA.
+//! Sleek top header bar matching V1: unified search + ⌘K, Exports, Imports, Sync pill, Settings popover, and primary + New Contact CTA.
 
 use contactscraft_engine::{Command, ExportFormat};
 use egui::{CornerRadius, Margin, Panel, RichText, Stroke, TextEdit, Ui, Vec2};
@@ -8,7 +8,7 @@ use crate::icons::{UiIcon, paint_search_icon, paint_spinner, paint_ui_icon_in_re
 use crate::state::{ActiveModal, ContactDraft, HostAction, SortColumn, SortDir, UiState};
 use crate::table::filtered_contacts;
 use crate::theme::{
-    NameFormat, RowDensity, ThemeMode, ThemePalette, primary_button, semibold_font,
+    NameFormat, RowDensity, ThemeMode, ThemePalette, UiFont, primary_button, semibold_font,
 };
 
 /// Output emitted by the top header bar each frame.
@@ -31,7 +31,7 @@ pub fn render_header_bar(
     let frame = egui::Frame::NONE
         .fill(palette.raised)
         .stroke(Stroke::new(1.0, palette.divider))
-        .inner_margin(Margin::symmetric(16, 8));
+        .inner_margin(Margin::symmetric(20, 12));
 
     Panel::top("cc_header")
         .frame(frame)
@@ -41,15 +41,15 @@ pub fn render_header_bar(
             let has_dups = !state.duplicates.is_empty();
             let has_pending = state.dry_run.total > 0 && !state.sync_running;
             let compact_threshold = match (has_dups, has_pending) {
-                (true, true) => 880.0,
-                (true, false) | (false, true) => 780.0,
-                (false, false) => 700.0,
+                (true, true) => 940.0,
+                (true, false) | (false, true) => 840.0,
+                (false, false) => 760.0,
             };
             let compact_header = avail_w < compact_threshold;
             let right_est =
-                315.0 + if has_dups { 104.0 } else { 0.0 } + if has_pending { 112.0 } else { 0.0 };
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.spacing_mut().button_padding.x = 8.0;
+                380.0 + if has_dups { 108.0 } else { 0.0 } + if has_pending { 116.0 } else { 0.0 };
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().button_padding.x = 10.0;
             ui.horizontal(|ui| {
                 render_search_cluster(ui, state, avail_w, right_est, catalog, palette, &mut out);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -70,14 +70,14 @@ fn render_search_cluster(
     palette: &ThemePalette,
     out: &mut HeaderOutput,
 ) {
-    let search_w = (avail_w - right_est - 96.0).clamp(130.0, 260.0);
+    let search_w = (avail_w - right_est - 96.0).clamp(140.0, 290.0);
     let search_frame = egui::Frame::NONE
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 3));
+        .inner_margin(Margin::symmetric(12, 4));
     search_frame.show(ui, |ui| {
-        ui.set_height(22.0);
+        ui.set_height(24.0);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             paint_search_icon(ui, 14.0, palette.text_muted);
             let hint_text = if search_w >= 210.0 {
@@ -136,7 +136,7 @@ fn render_right_actions(
     palette: &ThemePalette,
     out: &mut HeaderOutput,
 ) {
-    let (help_rect, help_resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+    let (help_rect, help_resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
     let help_fill = if help_resp.hovered() {
         palette.hover
     } else {
@@ -171,7 +171,7 @@ fn render_right_actions(
 
     render_display_menu(ui, state, catalog, palette, &mut out.host_actions);
 
-    if primary_button(ui, catalog.tr("+ New"), palette)
+    if primary_button(ui, catalog.tr("+ New Contact"), palette)
         .on_hover_text("New Contact (N)")
         .clicked()
     {
@@ -220,7 +220,7 @@ fn render_right_actions(
                 .fill(palette.bad_soft)
                 .stroke(Stroke::new(1.0, palette.bad))
                 .corner_radius(CornerRadius::same(7))
-                .min_size(Vec2::new(0.0, 28.0)),
+                .min_size(Vec2::new(0.0, 30.0)),
             )
             .on_hover_text("Review duplicate clusters")
             .clicked()
@@ -246,7 +246,7 @@ fn icon_pill_button(
     let icon_sz = 13.0;
     let gap = 6.0;
     let w = pad_x + icon_sz + gap + galley.size().x + pad_x;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::click());
     let bg = if resp.hovered() && fill != egui::Color32::TRANSPARENT {
         egui::Color32::from_rgb(
             fill.r().saturating_add(10),
@@ -624,7 +624,7 @@ fn render_display_menu(
     palette: &ThemePalette,
     host_actions: &mut Vec<HostAction>,
 ) {
-    let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+    let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
     let menu_open = egui::Popup::is_id_open(ui.ctx(), btn_resp.id);
     let fill = if menu_open {
         palette.accent_soft
@@ -671,6 +671,19 @@ fn render_display_menu(
             ui.selectable_value(&mut state.theme_mode, ThemeMode::Light, catalog.tr("Light"));
             ui.selectable_value(&mut state.theme_mode, ThemeMode::Dark, catalog.tr("Dark"));
             ui.selectable_value(&mut state.theme_mode, ThemeMode::Auto, catalog.tr("Auto"));
+        });
+
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("FONT")
+                .font(semibold_font(10.0))
+                .color(palette.text_muted),
+        );
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut state.ui_font, UiFont::System, catalog.tr("System"))
+                .on_hover_text("Native OS UI font (SF Pro on macOS, Segoe UI on Windows)");
+            ui.selectable_value(&mut state.ui_font, UiFont::Inter, catalog.tr("Inter"))
+                .on_hover_text("ArtCraft bundled Inter typography");
         });
 
         ui.add_space(6.0);

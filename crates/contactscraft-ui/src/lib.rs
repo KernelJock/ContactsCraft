@@ -26,4 +26,6 @@ pub use state::{
     format_contact_name,
 };
 pub use table::{compute_rendered_column_widths, filtered_contacts, short_source_badge_label};
-pub use theme::{NameFormat, RowDensity, ThemeMode, ThemePalette, apply_theme, resolve_palette};
+pub use theme::{
+    NameFormat, RowDensity, ThemeMode, ThemePalette, UiFont, apply_theme, resolve_palette,
+};

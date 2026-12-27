@@ -107,7 +107,7 @@ fn render_header_actions(
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if primary_button(ui, catalog.tr("+ New"), palette).clicked() {
+            if primary_button(ui, catalog.tr("+ New Contact"), palette).clicked() {
                 out.open_inspector = Some(ContactDraft::new_empty());
             }
             let sync_hint = if state.accounts.is_empty() {

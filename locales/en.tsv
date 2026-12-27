@@ -10,6 +10,7 @@
 	90-Day Trash	90-Day Trash
 	Activity Log	Activity Log
 	+ New	+ New
+	+ New Contact	+ New Contact
 	+ New Group	+ New Group
 	+ New Filter	+ New Filter
 	Smart Fill	Smart Fill
@@ -42,6 +43,8 @@
 	Auto	Auto
 	Light	Light
 	Dark	Dark
+	System	System
+	Inter	Inter
 	Two-Way Sync	Two-Way Sync
 	Download Only	Download Only
 	Upload Only	Upload Only

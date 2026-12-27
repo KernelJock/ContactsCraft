@@ -16,7 +16,9 @@ use crate::state::{
     RuntimeInfo, ToastNotice, ToastTone, UiState,
 };
 use crate::table::{TableCtx, filtered_contacts, render_contacts_view};
-use crate::theme::{NameFormat, RowDensity, ThemeMode, apply_theme, install_fonts, pill_badge};
+use crate::theme::{
+    NameFormat, RowDensity, ThemeMode, UiFont, apply_theme, install_fonts, pill_badge,
+};
 use crate::views::{render_activity, render_backups, render_sync_sources, render_trash};
 
 /// Main desktop UI state holding the command-first `Engine`.
@@ -25,7 +27,7 @@ pub struct ContactsCraftApp {
     catalog: Catalog,
     state: UiState,
     avatar_cache: AvatarCache,
-    fonts_installed: bool,
+    installed_font: Option<UiFont>,
     pending_host_actions: Vec<HostAction>,
 }
 
@@ -60,7 +62,7 @@ impl ContactsCraftApp {
             catalog,
             state,
             avatar_cache: AvatarCache::default(),
-            fonts_installed: false,
+            installed_font: None,
             pending_host_actions: Vec::new(),
         };
         app.refresh();
@@ -73,6 +75,10 @@ impl ContactsCraftApp {
             "light" => ThemeMode::Light,
             "dark" => ThemeMode::Dark,
             _ => ThemeMode::Auto,
+        };
+        self.state.ui_font = match prefs.interface_font.trim().to_ascii_lowercase().as_str() {
+            "inter" | "suite" => UiFont::Inter,
+            _ => UiFont::System,
         };
         self.state.density = match prefs.density.trim().to_ascii_lowercase().as_str() {
             "compact" => RowDensity::Compact,
@@ -113,6 +119,10 @@ impl ContactsCraftApp {
             ThemeMode::Light => "light",
             ThemeMode::Dark => "dark",
         };
+        let interface_font = match self.state.ui_font {
+            UiFont::System => "system",
+            UiFont::Inter => "inter",
+        };
         let density = match self.state.density {
             RowDensity::Comfy => "comfy",
             RowDensity::Compact => "compact",
@@ -123,6 +133,7 @@ impl ContactsCraftApp {
         };
         AppPrefs {
             theme: theme.to_owned(),
+            interface_font: interface_font.to_owned(),
             density: density.to_owned(),
             name_format: name_format.to_owned(),
             visible_columns: self
@@ -661,9 +672,9 @@ impl ContactsCraftApp {
     /// Render the complete desktop application frame.
     pub fn render(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        if !self.fonts_installed {
-            install_fonts(&ctx);
-            self.fonts_installed = true;
+        if self.installed_font != Some(self.state.ui_font) {
+            install_fonts(&ctx, self.state.ui_font);
+            self.installed_font = Some(self.state.ui_font);
         }
         let palette = apply_theme(&ctx, self.state.theme_mode, self.state.density);
         self.handle_shortcuts(&ctx);
@@ -943,7 +954,13 @@ impl ContactsCraftApp {
             });
 
         // Active modal overlays.
-        let modal_out = render_modals(&ctx, &mut self.state, &self.catalog, &palette);
+        let modal_out = render_modals(
+            &ctx,
+            &mut self.state,
+            &mut self.avatar_cache,
+            &self.catalog,
+            &palette,
+        );
         if let Some(draft) = modal_out.open_inspector {
             self.state.inspector = Some(draft);
         }

@@ -16,7 +16,7 @@ pub use commands::{
 pub use contactscraft_sync::{ProviderCredentials, SyncConflict};
 pub use credentials::{
     CredentialStore, DesktopCredentialStore, FileCredentialStore, InMemoryCredentialStore,
-    KeyringBackend, OsKeyringCredentialStore,
+    KeyringBackend, KeyringCache, OsKeyringCredentialStore,
 };
 pub use engine::Engine;
 pub use sandbox::AutomationRoots;

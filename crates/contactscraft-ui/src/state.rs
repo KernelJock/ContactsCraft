@@ -10,7 +10,7 @@ use contactscraft_core::{
 use contactscraft_engine::{ActivityEvent, ExportFormat, SignatureReport, SyncConflict};
 use uuid::Uuid;
 
-use crate::theme::{NameFormat, RowDensity, ThemeMode};
+use crate::theme::{NameFormat, RowDensity, ThemeMode, UiFont};
 
 /// Left sidebar navigation sections.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -917,6 +917,7 @@ pub struct UiState {
     pub density: RowDensity,
     pub name_format: NameFormat,
     pub theme_mode: ThemeMode,
+    pub ui_font: UiFont,
     pub show_columns_popover: bool,
     pub selected_ids: BTreeSet<Uuid>,
     pub inspector: Option<ContactDraft>,
@@ -1001,10 +1002,11 @@ impl Default for UiState {
             density: RowDensity::Comfy,
             name_format: NameFormat::FirstLast,
             theme_mode: ThemeMode::Auto,
+            ui_font: UiFont::System,
             show_columns_popover: false,
             selected_ids: BTreeSet::new(),
             inspector: None,
-            inspector_width: 360.0,
+            inspector_width: 396.0,
             inspector_discard_confirm: false,
             inspector_pending_draft: None,
             active_modal: ActiveModal::None,

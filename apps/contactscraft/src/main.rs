@@ -15,7 +15,9 @@ use contactscraft_engine::{
 use contactscraft_ui::{ContactsCraftApp, HostAction, RuntimeInfo};
 use eframe::egui::ViewportCommand;
 
-use crate::background::{BackgroundSyncEvent, BackgroundSyncHandle, OAuthStartParams};
+use crate::background::{
+    BackgroundSyncConfig, BackgroundSyncEvent, BackgroundSyncHandle, OAuthStartParams,
+};
 use crate::tray::{DesktopTray, TrayAction};
 
 const MAX_PHOTO_BYTES: u64 = 10 * 1024 * 1024;
@@ -29,6 +31,9 @@ struct Cli {
     /// Directory for partitioned `.vcf` backup snapshots.
     #[arg(long = "backup-dir")]
     backup_dir: Option<PathBuf>,
+    /// Skip OS Keychain and use local file credential storage (useful for unsigned dev builds).
+    #[arg(long = "no-keychain")]
+    no_keychain: bool,
 }
 
 struct DesktopShell {
@@ -390,7 +395,12 @@ fn main() -> ExitCode {
     let m365_oauth_configured =
         contactscraft_ui::AccountDraft::env_oauth_client_id(contactscraft_core::ProviderKind::M365)
             .is_some();
-    let creds = DesktopCredentialStore::open(creds_path.clone());
+    let use_keychain = !cli.no_keychain;
+    let creds = if use_keychain {
+        DesktopCredentialStore::open(creds_path.clone())
+    } else {
+        DesktopCredentialStore::open_file_only(creds_path.clone())
+    };
     let creds_backend = creds.backend_name();
     logging::log_info(&format!(
         "Starting ContactsCraft v{} (db={}, sqlite={}, creds_backend={}, backup_dir={}, log={}, google_oauth_env={}, m365_oauth_env={})",
@@ -439,8 +449,13 @@ fn main() -> ExitCode {
             {
                 app.ui_state_mut().active_modal = contactscraft_ui::ActiveModal::FirstRunWizard;
             }
-            let bg_sync =
-                BackgroundSyncHandle::spawn(db_path, backup_dir, creds_path, cc.egui_ctx.clone());
+            let bg_sync = BackgroundSyncHandle::spawn(BackgroundSyncConfig {
+                db_path,
+                backup_dir,
+                creds_path,
+                use_keychain,
+                egui_ctx: cc.egui_ctx.clone(),
+            });
             let tray = DesktopTray::try_new();
             app.set_runtime_info(RuntimeInfo {
                 tray_active: tray.is_some(),

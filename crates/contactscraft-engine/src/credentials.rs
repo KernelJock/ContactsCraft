@@ -259,8 +259,95 @@ pub trait KeyringBackend: Send + Sync + std::fmt::Debug {
     fn delete_secret(&self) -> Result<(), String>;
 }
 
+/// Process-scoped cache and denial circuit breaker for OS keyring reads.
+///
+/// Prevents repeated OS Keychain prompts when multiple engine instances or background
+/// sync ticks read credentials within the same process, and short-circuits further
+/// prompts for the rest of the session if the OS Keychain denies access once.
+#[derive(Debug, Default)]
+pub struct KeyringCache {
+    entries: Mutex<HashMap<String, KeyringCacheEntry>>,
+}
+
+#[derive(Debug, Clone)]
+enum KeyringCacheEntry {
+    Loaded(Option<String>),
+    Denied(String),
+}
+
+impl KeyringCache {
+    /// Process-wide cache shared by all [`NativeKeyringBackend`] handles.
+    #[must_use]
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<KeyringCache> = OnceLock::new();
+        GLOBAL.get_or_init(KeyringCache::default)
+    }
+
+    /// Return a cached secret (or cached denial error), invoking `loader` at most once per key.
+    pub fn get_secret(
+        &self,
+        key: &str,
+        loader: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Option<String>, String> {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.get(key) {
+            return match entry {
+                KeyringCacheEntry::Loaded(val) => Ok(val.clone()),
+                KeyringCacheEntry::Denied(err) => Err(err.clone()),
+            };
+        }
+        match loader() {
+            Ok(val) => {
+                guard.insert(key.to_owned(), KeyringCacheEntry::Loaded(val.clone()));
+                Ok(val)
+            }
+            Err(err) => {
+                guard.insert(key.to_owned(), KeyringCacheEntry::Denied(err.clone()));
+                Err(err)
+            }
+        }
+    }
+
+    /// Persist a secret via `writer` and update the in-process cache on success.
+    pub fn set_secret(
+        &self,
+        key: &str,
+        payload: &str,
+        writer: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        writer()?;
+        guard.insert(
+            key.to_owned(),
+            KeyringCacheEntry::Loaded(Some(payload.to_owned())),
+        );
+        Ok(())
+    }
+
+    /// Delete a secret via `deleter` and clear the in-process cache entry on success.
+    pub fn delete_secret(
+        &self,
+        key: &str,
+        deleter: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deleter()?;
+        guard.insert(key.to_owned(), KeyringCacheEntry::Loaded(None));
+        Ok(())
+    }
+}
+
 /// Native OS secret store backed by the `keyring` crate (macOS Keychain, Windows Credential
-/// Manager, Linux Secret Service).
+/// Manager, Linux Secret Service) with process-wide caching and a denial circuit breaker.
 #[derive(Debug)]
 pub struct NativeKeyringBackend {
     service: String,
@@ -281,6 +368,10 @@ impl NativeKeyringBackend {
         }
     }
 
+    fn cache_key(&self) -> String {
+        format!("{}:{}", self.service, self.user)
+    }
+
     fn entry(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(&self.service, &self.user).map_err(|e| e.to_string())
     }
@@ -288,25 +379,31 @@ impl NativeKeyringBackend {
 
 impl KeyringBackend for NativeKeyringBackend {
     fn get_secret(&self) -> Result<Option<String>, String> {
-        let entry = self.entry()?;
-        match entry.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(err.to_string()),
-        }
+        KeyringCache::global().get_secret(&self.cache_key(), || {
+            let entry = self.entry()?;
+            match entry.get_password() {
+                Ok(secret) => Ok(Some(secret)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(err) => Err(err.to_string()),
+            }
+        })
     }
 
     fn set_secret(&self, payload: &str) -> Result<(), String> {
-        let entry = self.entry()?;
-        entry.set_password(payload).map_err(|e| e.to_string())
+        KeyringCache::global().set_secret(&self.cache_key(), payload, || {
+            let entry = self.entry()?;
+            entry.set_password(payload).map_err(|e| e.to_string())
+        })
     }
 
     fn delete_secret(&self) -> Result<(), String> {
-        let entry = self.entry()?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(err.to_string()),
-        }
+        KeyringCache::global().delete_secret(&self.cache_key(), || {
+            let entry = self.entry()?;
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(err) => Err(err.to_string()),
+            }
+        })
     }
 }
 
@@ -418,6 +515,15 @@ impl DesktopCredentialStore {
     pub fn open(legacy_file_path: PathBuf) -> Self {
         let backend = Box::new(NativeKeyringBackend::for_path(&legacy_file_path));
         Self::open_with_backend(legacy_file_path, backend)
+    }
+
+    /// Open using the local owner-only (`0600`) file backend directly without touching the OS
+    /// Keychain (useful for unsigned local development builds via `--no-keychain`).
+    #[must_use]
+    pub fn open_file_only(file_path: PathBuf) -> Self {
+        Self {
+            inner: DesktopCredentialInner::File(FileCredentialStore::new(file_path)),
+        }
     }
 
     /// Open with an explicit `KeyringBackend` (used by tests to avoid touching the live OS

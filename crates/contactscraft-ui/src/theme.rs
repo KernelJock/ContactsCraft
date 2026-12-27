@@ -1,7 +1,7 @@
 //! Semantic theme resolution, Inter font installation, spacing, and reusable styled UI helpers.
 
 use craft_theme::color::Rgba;
-use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, resolve};
+use craft_theme::{Appearance, Contrast, InterfaceFont, Mode, Size, TextSize, builtins, resolve};
 use egui::{
     Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, Ui, Vec2,
     Visuals, epaint::Shadow,
@@ -24,6 +24,36 @@ impl ThemeMode {
             Self::Auto => "Auto",
             Self::Light => "Light",
             Self::Dark => "Dark",
+        }
+    }
+}
+
+/// User-selectable interface font stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiFont {
+    /// Native OS UI font (SF Pro on macOS, Segoe UI Variable on Windows, system-ui on Linux) with Inter fallback.
+    #[default]
+    System,
+    /// ArtCraft's bundled Inter Regular + SemiBold font stack.
+    Inter,
+}
+
+impl UiFont {
+    /// Human-readable label for display controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Inter => "Inter",
+        }
+    }
+
+    /// Map to `craft-theme`'s [`InterfaceFont`] token.
+    #[must_use]
+    pub const fn as_interface_font(self) -> InterfaceFont {
+        match self {
+            Self::System => InterfaceFont::System,
+            Self::Inter => InterfaceFont::Suite,
         }
     }
 }
@@ -110,9 +140,15 @@ pub fn semibold_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(craft_ui::fonts::SEMIBOLD.into()))
 }
 
-/// Install ArtCraft's bundled Inter + Emoji font definitions once on the `egui::Context`.
-pub fn install_fonts(ctx: &egui::Context) {
-    ctx.set_fonts(craft_ui::fonts::deflated_default_definitions());
+/// Install ArtCraft's `UiFonts` stack (OS system UI font or bundled Inter, plus system fallbacks and emoji).
+pub fn install_fonts(ctx: &egui::Context, font: UiFont) {
+    let mut emoji = craft_ui::fonts::Emoji::default();
+    emoji.monochrome = craft_ui::fonts::noto_emoji();
+    craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts)
+        .interface_font(font.as_interface_font())
+        .family(craft_ui::fonts::Family::named(craft_ui::fonts::SEMIBOLD).weight(600))
+        .emoji(emoji)
+        .install(ctx);
 }
 
 /// Resolve semantic colors from `craft-theme`'s built-in theme definitions.
@@ -354,19 +390,19 @@ pub fn apply_theme(
 
         style
             .text_styles
-            .insert(TextStyle::Heading, semibold_font(17.0));
+            .insert(TextStyle::Heading, semibold_font(18.0));
         style
             .text_styles
-            .insert(TextStyle::Body, FontId::proportional(12.5));
+            .insert(TextStyle::Body, FontId::proportional(13.0));
         style
             .text_styles
-            .insert(TextStyle::Button, semibold_font(12.0));
+            .insert(TextStyle::Button, semibold_font(12.5));
         style
             .text_styles
-            .insert(TextStyle::Small, FontId::proportional(11.5));
+            .insert(TextStyle::Small, FontId::proportional(12.0));
         style
             .text_styles
-            .insert(TextStyle::Monospace, FontId::monospace(12.0));
+            .insert(TextStyle::Monospace, FontId::monospace(12.5));
     });
 
     palette
@@ -400,8 +436,8 @@ pub fn primary_button(ui: &mut Ui, label: &str, palette: &ThemePalette) -> egui:
         )
         .fill(palette.accent)
         .stroke(Stroke::new(1.0, palette.accent))
-        .corner_radius(CornerRadius::same(4))
-        .min_size(Vec2::new(0.0, 28.0)),
+        .corner_radius(CornerRadius::same(6))
+        .min_size(Vec2::new(0.0, 30.0)),
     )
 }
 
