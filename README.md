@@ -18,6 +18,7 @@
 </p>
 
 <p align="center">
+  <a href="https://contactscraft.app"><strong>Website</strong></a> &nbsp;&middot;&nbsp;
   <a href="#getting-started"><strong>Download Desktop App</strong></a> &nbsp;&middot;&nbsp;
   <a href="#screenshots"><strong>Screenshots</strong></a> &nbsp;&middot;&nbsp;
   <a href="#why-free-open-source--local-first"><strong>Compare</strong></a> &nbsp;&middot;&nbsp;
