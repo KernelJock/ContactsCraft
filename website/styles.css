@@ -416,6 +416,54 @@ code {
   font-size: 0.95rem;
 }
 
+/* Screenshot Showcase */
+
+.screenshot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1.5rem;
+}
+
+.screenshot-card {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+}
+
+.screenshot-card a {
+  display: block;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.screenshot-card img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.screenshot-card figcaption {
+  padding: 1rem 1.25rem;
+}
+
+.screenshot-card figcaption strong {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+.screenshot-card figcaption span {
+  display: block;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
 .badge {
   display: inline-block;
   margin-bottom: 0.7rem;
