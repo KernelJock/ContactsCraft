@@ -313,7 +313,7 @@ pub enum MergeTab {
     Hygiene,
 }
 
-/// Tab inside the 4-tab Help & Documentation modal.
+/// Tab inside the 5-tab Help & Documentation modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HelpTab {
     #[default]
@@ -321,6 +321,7 @@ pub enum HelpTab {
     ConnectingAccounts,
     SafetyAndShortcuts,
     About,
+    Sponsor,
 }
 
 /// Category filter inside the Activity Log view.

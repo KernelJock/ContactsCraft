@@ -3468,6 +3468,7 @@ fn render_help_modal(
                         catalog.tr("Backups, Safety & Shortcuts"),
                     ),
                     (HelpTab::About, catalog.tr("About")),
+                    (HelpTab::Sponsor, catalog.tr("♥ Sponsor")),
                 ];
                 for (tab, label) in tabs {
                     let selected = state.help_tab == tab;
@@ -3485,6 +3486,7 @@ fn render_help_modal(
                     HelpTab::ConnectingAccounts => render_help_cloud_tab(ui, catalog, palette, out),
                     HelpTab::SafetyAndShortcuts => render_help_safety_tab(ui, palette),
                     HelpTab::About => render_help_about_tab(ui, ctx, state, catalog, palette, out),
+                    HelpTab::Sponsor => render_help_sponsor_tab(ui, ctx, catalog, palette),
                 });
 
             ui.separator();
@@ -3830,22 +3832,17 @@ fn display_platform_name() -> &'static str {
     }
 }
 
-fn render_about_support_card(
-    ui: &mut Ui,
-    ctx: &Context,
-    catalog: &Catalog,
-    palette: &ThemePalette,
-) {
+fn render_help_sponsor_tab(ui: &mut Ui, ctx: &Context, catalog: &Catalog, palette: &ThemePalette) {
     card_frame(palette).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(catalog.tr("Support ContactsCraft"))
-                    .font(semibold_font(13.0))
+                    .font(semibold_font(15.0))
                     .color(palette.text),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::theme::sponsor_pill_button(ui, catalog.tr("Sponsor"))
+                if crate::theme::sponsor_pill_button(ui, catalog.tr("Sponsor on GitHub"))
                     .on_hover_text(GITHUB_SPONSORS_URL)
                     .clicked()
                 {
@@ -3853,29 +3850,47 @@ fn render_about_support_card(
                 }
             });
         });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "ContactsCraft is 100% free, open-source, and local-first — with no subscriptions, \
+                 no cloud relays, and no paywalled features.",
+            )
+            .color(palette.text),
+        );
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "ContactsCraft is free and open-source with no subscriptions or paywalls. Sponsoring on GitHub helps fund code signing, maintenance, and cross-platform releases.",
+                "One-time tips and monthly sponsorships on GitHub Sponsors directly support \
+                 Apple Developer ID notarization, code signing, cross-platform builds, and ongoing maintenance.",
             )
             .small()
             .color(palette.text_muted),
         );
-        ui.add_space(8.0);
+    });
+    ui.add_space(8.0);
+    subtle_card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("OTHER WAYS TO HELP")
+                .font(semibold_font(10.0))
+                .color(palette.text_muted),
+        );
+        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button(catalog.tr("Website"))
-                .on_hover_text(WEBSITE_URL)
-                .clicked()
-            {
-                ctx.open_url(egui::OpenUrl::new_tab(WEBSITE_URL));
-            }
-            if ui
-                .button(catalog.tr("GitHub Repository"))
+                .button(catalog.tr("Star on GitHub"))
                 .on_hover_text(GITHUB_REPO_URL)
                 .clicked()
             {
                 ctx.open_url(egui::OpenUrl::new_tab(GITHUB_REPO_URL));
+            }
+            if ui
+                .button(catalog.tr("Visit contactscraft.app"))
+                .on_hover_text(WEBSITE_URL)
+                .clicked()
+            {
+                ctx.open_url(egui::OpenUrl::new_tab(WEBSITE_URL));
             }
         });
     });
@@ -3987,8 +4002,6 @@ fn render_help_about_tab(
             });
         });
     });
-    ui.add_space(8.0);
-    render_about_support_card(ui, ctx, catalog, palette);
     ui.add_space(8.0);
     help_section_card(
         ui,
