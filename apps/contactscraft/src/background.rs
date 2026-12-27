@@ -43,9 +43,17 @@ pub enum BackgroundSyncCommand {
 pub enum BackgroundSyncEvent {
     Started(Option<String>),
     Completed(String),
+    MassDeletionBlocked {
+        planned: usize,
+        threshold: usize,
+        provider: Option<String>,
+    },
     Error(String),
     OpenUrl(String),
-    OAuthCompleted { account_id: String, message: String },
+    OAuthCompleted {
+        account_id: String,
+        message: String,
+    },
     OAuthFailed(String),
 }
 
@@ -455,6 +463,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
             return;
         }
     };
+    let provider_for_event = provider.clone();
     let res = ctx.rt.block_on(engine.dispatch_async(Command::SyncRun {
         provider_filter: provider,
         force,
@@ -492,6 +501,25 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
                 ctx.evt_tx,
                 ctx.egui_ctx,
                 BackgroundSyncEvent::Completed("Sync finished".to_owned()),
+            );
+        }
+        Err(contactscraft_engine::EngineError::Sync(
+            contactscraft_sync::SyncError::MassDeletionBlocked { planned, threshold },
+        ))
+        | Err(contactscraft_engine::EngineError::Core(
+            contactscraft_core::CoreError::MassDeletionBlocked { planned, threshold },
+        )) => {
+            crate::logging::log_error(&format!(
+                "Background sync paused by mass-deletion guard (planned={planned}, threshold={threshold})"
+            ));
+            emit_event(
+                ctx.evt_tx,
+                ctx.egui_ctx,
+                BackgroundSyncEvent::MassDeletionBlocked {
+                    planned,
+                    threshold,
+                    provider: provider_for_event,
+                },
             );
         }
         Err(err) => {

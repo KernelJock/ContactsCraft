@@ -943,3 +943,30 @@ fn short_source_badge_label_and_inspector_width_prefs() -> Result<(), Box<dyn st
     );
     Ok(())
 }
+
+#[test]
+fn mass_deletion_sync_guard_opens_dry_run_modal_and_bulk_delete_warns_multi_account()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut app = seeded_app()?;
+    let ctx = Context::default();
+
+    // Opening the mass-deletion sync guard routes directly to DryRunPreview with block context.
+    app.open_mass_deletion_sync_guard(297, 25, Some("google-demo".to_owned()));
+    assert_eq!(app.ui_state().active_modal, ActiveModal::DryRunPreview);
+    assert!(!app.ui_state().force_sync_checked);
+    let block = app
+        .ui_state()
+        .mass_delete_sync_block
+        .as_ref()
+        .ok_or("expected mass_delete_sync_block to be populated")?;
+    assert_eq!(block.planned, 297);
+    assert_eq!(block.threshold, 25);
+    assert_eq!(block.provider.as_deref(), Some("google-demo"));
+    render_at_size(&ctx, &mut app, 1240.0, 780.0);
+
+    // BulkDelete modal renders cleanly with multi-account blast-radius context.
+    let ids: Vec<Uuid> = app.ui_state().contacts.iter().map(|c| c.id).collect();
+    app.open_modal(ActiveModal::Confirm(ConfirmAction::BulkDelete { ids }));
+    render_at_size(&ctx, &mut app, 1240.0, 780.0);
+    Ok(())
+}

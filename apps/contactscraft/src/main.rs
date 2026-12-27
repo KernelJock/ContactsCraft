@@ -266,6 +266,19 @@ impl DesktopShell {
                     self.app.reload();
                     self.app.notify(msg);
                 }
+                BackgroundSyncEvent::MassDeletionBlocked {
+                    planned,
+                    threshold,
+                    provider,
+                } => {
+                    self.app.set_syncing_target(None);
+                    self.app.reload();
+                    self.app
+                        .open_mass_deletion_sync_guard(planned, threshold, provider);
+                    self.app.notify(format!(
+                        "Sync paused: {planned} deletions exceed safety limit of {threshold}"
+                    ));
+                }
                 BackgroundSyncEvent::Error(err) => {
                     self.app.set_syncing_target(None);
                     self.app.reload();

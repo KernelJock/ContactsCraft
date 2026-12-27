@@ -374,6 +374,22 @@ impl ContactsCraftApp {
         self.open_modal(ActiveModal::SmartFill);
     }
 
+    /// Open the Dry-Run Preview modal in mass-deletion guard mode after a sync is paused.
+    pub fn open_mass_deletion_sync_guard(
+        &mut self,
+        planned: usize,
+        threshold: usize,
+        provider: Option<String>,
+    ) {
+        self.state.force_sync_checked = false;
+        self.state.mass_delete_sync_block = Some(crate::state::MassDeletionSyncBlock {
+            planned,
+            threshold,
+            provider,
+        });
+        self.open_modal(ActiveModal::DryRunPreview);
+    }
+
     /// Open a modal dialog.
     pub fn open_modal(&mut self, modal: ActiveModal) {
         match &modal {

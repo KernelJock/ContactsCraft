@@ -936,6 +936,14 @@ impl Default for AccountDraft {
     }
 }
 
+/// Context captured when a background sync is paused by the mass-deletion safety guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MassDeletionSyncBlock {
+    pub planned: usize,
+    pub threshold: usize,
+    pub provider: Option<String>,
+}
+
 /// Complete mutable UI state rendered each frame.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -972,6 +980,7 @@ pub struct UiState {
     pub activity_toggled_ids: BTreeSet<String>,
     pub diagnostics_copied: bool,
     pub force_sync_checked: bool,
+    pub mass_delete_sync_block: Option<MassDeletionSyncBlock>,
     pub confirm_override_checked: bool,
     pub smart_fill_input: String,
     pub smart_fill_result: Option<SignatureReport>,
@@ -1057,6 +1066,7 @@ impl Default for UiState {
             activity_toggled_ids: BTreeSet::new(),
             diagnostics_copied: false,
             force_sync_checked: false,
+            mass_delete_sync_block: None,
             confirm_override_checked: false,
             smart_fill_input: String::new(),
             smart_fill_result: None,

@@ -1075,50 +1075,125 @@ fn render_dry_run_modal(
     out: &mut ModalOutput,
 ) {
     let mut open = true;
-    modal_window(catalog.tr("Sync Dry-Run Preview"), 540.0)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            ui.label(format!(
-                "Pending changes: {} ({} contacts, {} deleted contacts, {} deleted groups)",
-                state.dry_run.total,
-                state.dry_run.unsynced_contacts,
-                state.dry_run.pending_deleted_contacts,
-                state.dry_run.pending_deleted_groups
-            ));
-            ui.separator();
+    let block = state.mass_delete_sync_block.clone();
+    let title = if block.is_some() {
+        catalog.tr("Mass-Deletion Guard Paused Sync")
+    } else {
+        catalog.tr("Sync Dry-Run Preview")
+    };
+    modal_window(title, 560.0).open(&mut open).show(ctx, |ui| {
+        if let Some(ref b) = block {
+            let affected: Vec<String> = state
+                .accounts
+                .iter()
+                .filter(|acc| {
+                    acc.enabled
+                        && b.provider.as_deref().is_none_or(|filter| {
+                            acc.id.eq_ignore_ascii_case(filter)
+                                || acc.provider.as_key().eq_ignore_ascii_case(filter)
+                        })
+                })
+                .map(|acc| acc.name.clone())
+                .collect();
+            egui::Frame::NONE
+                .fill(palette.bad_soft)
+                .stroke(egui::Stroke::new(1.0, palette.bad))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Sync paused: {} planned deletion(s) exceed the safety threshold of {}.",
+                            b.planned, b.threshold
+                        ))
+                        .strong()
+                        .color(palette.bad),
+                    );
+                    if !affected.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Affected connected accounts ({}): {}",
+                                affected.len(),
+                                affected.join(", ")
+                            ))
+                            .small()
+                            .color(palette.text),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "A pre-sync .vcf backup will be saved automatically. If you only want \
+                             to unlink one account without deleting contacts elsewhere, close this \
+                             dialog and use Sync Sources → Remove Account instead.",
+                        )
+                        .small()
+                        .color(palette.text_muted),
+                    );
+                });
+            ui.add_space(8.0);
+        }
 
-            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                if state.dry_run.items.is_empty() {
-                    ui.label(RichText::new("Everything is up to date.").color(palette.good));
-                }
-                for item in &state.dry_run.items {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&item.name).strong());
-                        ui.label(format!("→ {}", item.provider));
-                        ui.label(RichText::new(item.reason.label()).color(palette.text_muted));
-                    });
-                }
-            });
+        ui.label(format!(
+            "Pending changes: {} ({} contacts, {} deleted contacts, {} deleted groups)",
+            state.dry_run.total,
+            state.dry_run.unsynced_contacts,
+            state.dry_run.pending_deleted_contacts,
+            state.dry_run.pending_deleted_groups
+        ));
+        ui.separator();
 
-            ui.separator();
-            ui.checkbox(
-                &mut state.force_sync_checked,
-                catalog.tr("Force sync (override mass-deletion guard)"),
-            );
-            ui.horizontal(|ui| {
-                if primary_button(ui, catalog.tr("Run Sync Now"), palette).clicked() {
-                    out.host_actions.push(HostAction::TriggerSync {
-                        provider: None,
-                        force: state.force_sync_checked,
-                    });
-                    out.close = true;
-                }
-                if ui.button("Close").clicked() {
-                    out.close = true;
-                }
-            });
+        ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            if state.dry_run.items.is_empty() {
+                ui.label(RichText::new("Everything is up to date.").color(palette.good));
+            }
+            for item in &state.dry_run.items {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&item.name).strong());
+                    ui.label(format!("→ {}", item.provider));
+                    ui.label(RichText::new(item.reason.label()).color(palette.text_muted));
+                });
+            }
         });
+
+        ui.separator();
+        ui.checkbox(
+            &mut state.force_sync_checked,
+            catalog.tr("Force sync (override mass-deletion guard)"),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if let Some(ref b) = block {
+                ui.add_enabled_ui(state.force_sync_checked, |ui| {
+                    if danger_button(ui, catalog.tr("Force Sync Now"), palette).clicked() {
+                        out.host_actions.push(HostAction::TriggerSync {
+                            provider: b.provider.clone(),
+                            force: true,
+                        });
+                        state.force_sync_checked = false;
+                        state.mass_delete_sync_block = None;
+                        out.close = true;
+                    }
+                });
+            } else if primary_button(ui, catalog.tr("Run Sync Now"), palette).clicked() {
+                out.host_actions.push(HostAction::TriggerSync {
+                    provider: None,
+                    force: state.force_sync_checked,
+                });
+                state.force_sync_checked = false;
+                out.close = true;
+            }
+            if ui.button("Close").clicked() {
+                state.force_sync_checked = false;
+                state.mass_delete_sync_block = None;
+                out.close = true;
+            }
+        });
+    });
     if !open {
+        state.force_sync_checked = false;
+        state.mass_delete_sync_block = None;
         out.close = true;
     }
 }
@@ -2925,6 +3000,35 @@ fn render_edit_credentials_modal(
     }
 }
 
+fn affected_push_accounts_for_contacts(state: &UiState, ids: &[Uuid]) -> Vec<String> {
+    let selected: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
+    let mut accounts = Vec::new();
+    for acc in &state.accounts {
+        if !acc.enabled || !acc.sync_direction.pushes() {
+            continue;
+        }
+        let id_lower = acc.id.to_ascii_lowercase();
+        let pkey = acc.provider.as_key();
+        let linked = state.contacts.iter().any(|c| {
+            selected.contains(&c.id)
+                && c.links
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(&id_lower) || k.eq_ignore_ascii_case(pkey))
+        });
+        if linked {
+            accounts.push(acc.name.clone());
+        }
+    }
+    if accounts.len() > 1
+        || (!accounts.is_empty()
+            && (ids.len() > MASS_DELETE_THRESHOLD || matches!(state.nav, NavSection::Source(_))))
+    {
+        accounts
+    } else {
+        Vec::new()
+    }
+}
+
 fn render_confirm_modal(
     ctx: &Context,
     state: &mut UiState,
@@ -3038,39 +3142,81 @@ fn render_confirm_modal(
         ),
     };
 
+    let affected_push_accounts: Vec<String> = match action {
+        ConfirmAction::BulkDelete { ids } => affected_push_accounts_for_contacts(state, ids),
+        _ => Vec::new(),
+    };
+
     let mut open = true;
-    modal_window(title, 420.0).open(&mut open).show(ctx, |ui| {
-        ui.label(RichText::new(summary).color(palette.text));
-        if needs_mass_guard {
-            ui.add_space(8.0);
-            ui.checkbox(
-                &mut state.confirm_override_checked,
-                "I understand — override mass-deletion guard (> 25 contacts)",
-            );
-        }
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            let can_confirm = !needs_mass_guard || state.confirm_override_checked;
-            ui.add_enabled_ui(can_confirm, |ui| {
-                let clicked = if is_danger {
-                    danger_button(ui, &cta_label, palette).clicked()
-                } else {
-                    primary_button(ui, &cta_label, palette).clicked()
-                };
-                if clicked {
-                    execute_confirm_action(state, action, out);
-                    state.confirm_override_checked = false;
-                    out.close = true;
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() {
-                    state.confirm_override_checked = false;
-                    out.close = true;
-                }
+    let modal_width = if !affected_push_accounts.is_empty() {
+        480.0
+    } else {
+        420.0
+    };
+    modal_window(title, modal_width)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.label(RichText::new(summary).color(palette.text));
+            if !affected_push_accounts.is_empty() {
+                ui.add_space(8.0);
+                egui::Frame::NONE
+                    .fill(palette.warn_soft)
+                    .stroke(egui::Stroke::new(1.0, palette.warn))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Connected accounts affected ({}): {}",
+                                affected_push_accounts.len(),
+                                affected_push_accounts.join(", ")
+                            ))
+                            .small()
+                            .strong()
+                            .color(palette.text),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(
+                                "Deleting these contacts will remove them from all listed Two-Way \
+                             accounts on your next sync. To unlink a single account without \
+                             deleting contacts elsewhere, use Sync Sources → Remove Account.",
+                            )
+                            .small()
+                            .color(palette.text_muted),
+                        );
+                    });
+            }
+            if needs_mass_guard {
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut state.confirm_override_checked,
+                    "I understand — override mass-deletion guard (> 25 contacts)",
+                );
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let can_confirm = !needs_mass_guard || state.confirm_override_checked;
+                ui.add_enabled_ui(can_confirm, |ui| {
+                    let clicked = if is_danger {
+                        danger_button(ui, &cta_label, palette).clicked()
+                    } else {
+                        primary_button(ui, &cta_label, palette).clicked()
+                    };
+                    if clicked {
+                        execute_confirm_action(state, action, out);
+                        state.confirm_override_checked = false;
+                        out.close = true;
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        state.confirm_override_checked = false;
+                        out.close = true;
+                    }
+                });
             });
         });
-    });
     if !open {
         state.confirm_override_checked = false;
         out.close = true;
