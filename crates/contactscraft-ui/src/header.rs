@@ -81,7 +81,7 @@ fn render_search_cluster(
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             paint_search_icon(ui, 14.0, palette.text_muted);
             let hint_text = if search_w >= 210.0 {
-                "Search name, company, email, phone, or group..."
+                "Search contacts, companies, phones..."
             } else {
                 catalog.tr("Search contacts...")
             };

@@ -46,10 +46,9 @@ impl ContactsCraftApp {
     pub fn new(mut engine: Engine) -> Self {
         let catalog = Catalog::english();
         let live_status = match engine.dispatch(Command::Health) {
-            Ok(CommandOutput::Health(report)) => format!(
-                "{} v{} ({}) ready",
-                report.app, report.version, report.stage
-            ),
+            Ok(CommandOutput::Health(report)) => {
+                format!("{} v{} · Ready", report.app, report.version)
+            }
             Ok(_) => "ContactsCraft ready".to_owned(),
             Err(err) => err.to_string(),
         };

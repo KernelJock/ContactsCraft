@@ -870,7 +870,16 @@ impl Engine {
             if !effective_connectors.contains_key(&acc.id) {
                 let default_client: Option<Arc<dyn ProviderClient>> = match acc.provider {
                     ProviderKind::Google => Some(Arc::new(GoogleConnector::default())),
-                    ProviderKind::ICloud => Some(Arc::new(ICloudConnector::default())),
+                    ProviderKind::ICloud => {
+                        let connector = std::env::var("CONTACTSCRAFT_CARDDAV_BASE_URL")
+                            .ok()
+                            .map(|url| url.trim().to_owned())
+                            .filter(|url| !url.is_empty())
+                            .map_or_else(ICloudConnector::default, |url| {
+                                ICloudConnector::new(&url)
+                            });
+                        Some(Arc::new(connector))
+                    }
                     ProviderKind::M365 => Some(Arc::new(M365Connector::default())),
                     ProviderKind::MacOs => {
                         Some(Arc::new(contactscraft_macos::MacOsContactsConnector::new(

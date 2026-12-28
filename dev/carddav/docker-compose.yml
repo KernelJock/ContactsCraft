@@ -1,0 +1,12 @@
+services:
+  carddav:
+    build: .
+    container_name: contactscraft-carddav-dev
+    ports:
+      - "127.0.0.1:5232:5232"
+    volumes:
+      - carddav_data:/data
+    restart: unless-stopped
+
+volumes:
+  carddav_data:
