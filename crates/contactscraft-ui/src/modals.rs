@@ -3448,7 +3448,7 @@ fn render_help_modal(
     out: &mut ModalOutput,
 ) {
     let mut open = true;
-    modal_window(catalog.tr("Help & Documentation"), 680.0)
+    modal_window(catalog.tr("Help & Documentation"), 700.0)
         .default_height(520.0)
         .open(&mut open)
         .show(ctx, |ui| {
@@ -3462,11 +3462,8 @@ fn render_help_modal(
             ui.horizontal_wrapped(|ui| {
                 let tabs = [
                     (HelpTab::HowSyncWorks, catalog.tr("How Sync Works")),
-                    (HelpTab::ConnectingAccounts, catalog.tr("Connecting Accounts")),
-                    (
-                        HelpTab::SafetyAndShortcuts,
-                        catalog.tr("Backups, Safety & Shortcuts"),
-                    ),
+                    (HelpTab::ConnectingAccounts, catalog.tr("Accounts")),
+                    (HelpTab::SafetyAndShortcuts, catalog.tr("Safety & Shortcuts")),
                     (HelpTab::About, catalog.tr("About")),
                     (HelpTab::Sponsor, catalog.tr("♥ Sponsor")),
                 ];

@@ -6,6 +6,26 @@ USER_PASS="${CARDDAV_AUTH:-demo:demo}"
 USER_NAME="${USER_PASS%%:*}"
 BOOK_URL="${BASE_URL}/${USER_NAME}/contacts/"
 
+STRESS_COUNT=0
+TRIGGER_CONFLICT=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stress)
+      STRESS_COUNT="${2:-30}"
+      shift 2
+      ;;
+    --conflict)
+      TRIGGER_CONFLICT=1
+      shift
+      ;;
+    *)
+      echo "Usage: $0 [--stress <N>] [--conflict]" >&2
+      exit 1
+      ;;
+  esac
+done
+
 echo "Waiting for CardDAV server at ${BASE_URL}..."
 for i in $(seq 1 20); do
   if curl -fsS -u "${USER_PASS}" -X PROPFIND -H "Depth: 0" "${BASE_URL}/${USER_NAME}/" >/dev/null 2>&1; then
@@ -36,10 +56,26 @@ put_vcard() {
   curl -fsS -u "${USER_PASS}" -X PUT "${BOOK_URL}${uid}.vcf" \
     -H "Content-Type: text/vcard; charset=utf-8" \
     --data-binary "${body}" >/dev/null
-  echo "  seeded ${uid}.vcf"
 }
 
-echo "Seeding synthetic contacts..."
+if [ "${TRIGGER_CONFLICT}" -eq 1 ]; then
+  STAMP="$(date -u +%H:%M:%S)"
+  put_vcard "11111111-1111-4111-8111-111111111111" "BEGIN:VCARD
+VERSION:3.0
+UID:11111111-1111-4111-8111-111111111111
+N:Rostova;Elena;;;
+FN:Elena Rostova
+ORG:Northstar Robotics
+TITLE:Remote VP Engineering (${STAMP})
+EMAIL;TYPE=WORK:elena.rostova@example.com
+TEL;TYPE=CELL:+14155550101
+NOTE:Updated remotely at ${STAMP} to trigger a 3-way conflict
+END:VCARD"
+  echo "Mutated Elena Rostova remotely on ${BOOK_URL}. Edit Elena locally and click Sync Now to trigger a 3-way conflict."
+  exit 0
+fi
+
+echo "Seeding 4 baseline synthetic contacts..."
 put_vcard "11111111-1111-4111-8111-111111111111" "BEGIN:VCARD
 VERSION:3.0
 UID:11111111-1111-4111-8111-111111111111
@@ -84,5 +120,23 @@ TITLE:Managing Partner
 EMAIL;TYPE=WORK:julian.vance@example.com
 TEL;TYPE=CELL:+16465550177
 END:VCARD"
+
+if [ "${STRESS_COUNT}" -gt 0 ]; then
+  echo "Seeding ${STRESS_COUNT} extra stress-test contacts..."
+  for i in $(seq 1 "${STRESS_COUNT}"); do
+    idx=$(printf "%04d" "${i}")
+    uid="99999999-9999-4999-8999-00000000${idx}"
+    put_vcard "${uid}" "BEGIN:VCARD
+VERSION:3.0
+UID:${uid}
+N:Stress${idx};TestUser;;;
+FN:TestUser Stress${idx}
+ORG:Synthetic Load Labs
+TITLE:QA Contact ${idx}
+EMAIL;TYPE=WORK:stress.${idx}@example.com
+TEL;TYPE=CELL:+1415555${idx}
+END:VCARD"
+  done
+fi
 
 echo "Done! Browse http://127.0.0.1:5232 (demo / demo) or sync with CONTACTSCRAFT_CARDDAV_BASE_URL=http://127.0.0.1:5232"
