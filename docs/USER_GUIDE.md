@@ -65,6 +65,13 @@ Click **Display** in the top bar to customize:
 ContactsCraft automatically saves per-source and unified `.vcf` snapshots before syncs, merges, and bulk edits using Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly).
 - Open **Backups** in the left sidebar to browse, download, or restore any snapshot.
 - Open **Trash (90d)** to recover deleted contacts for up to 90 days before permanent removal.
-- Open **Activity Log** to inspect grouped, collapsible sync runs with per-account breakdowns and redacted field-level diffs.
+- Open **Activity Log** to inspect grouped, local-time sync runs and edits. Click any row with details to expand field-level diffs, use **Expand All / Collapse All**, or toggle **Changes only** to hide no-op syncs.
 - Restoring recovers contacts into your local workspace first; your cloud accounts are only updated when you run **Sync**.
-- If a sync ever tries to delete more than 25 contacts at once, ContactsCraft's **Mass-Delete Guard** pauses and protects your data.
+- If a bulk delete or sync ever affects more than 25 contacts at once, ContactsCraft's **Mass-Delete Guard** pauses and opens a confirmation review modal showing affected accounts before anything is removed.
+
+---
+
+## 7. Updates & Supporting ContactsCraft
+
+- Open **Help (`?`) → About** and click **Check for Updates** to check GitHub Releases for a newer version.
+- Open **Help (`?`) → ♥ Sponsor** if you'd like to support ongoing open-source development and code-signing costs via GitHub Sponsors.

@@ -19,11 +19,17 @@
 - Local-first React + TypeScript SPA backed by a local FastAPI bridge (`v1.0-python-final`).
 - Initial connectors for Local macOS Contacts, Apple iCloud CardDAV, Google Contacts, and Microsoft 365, plus Union-Find deduplication, 90-day Trash, and `.vcf` snapshots.
 
-### v0.2 — Pure-Rust Native Desktop, Hardened Multi-Provider Sync, GFS Backups & MCP Automation (Current)
+### v0.2 — Pure-Rust Native Desktop, Hardened Multi-Provider Sync, GFS Backups & MCP Automation
 - **Pure-Rust Workspace:** Native `egui` / `craft-ui` desktop app (`apps/contactscraft`), headless CLI & sandboxed `stdio` MCP server (`apps/contactscraft-cli`), SQLite WAL persistence, and OS keyring credential storage.
 - **Multi-Provider Two-Way Sync:** Google Contacts (People API with `batchUpdateContacts` / `people:batchGet` ETag resolution and rate-limit-aware photo uploads), Apple iCloud CardDAV, Microsoft 365 Graph API, and native Local macOS Contacts (`Contacts.framework` with mirrored cloud container skipping on pull, push, and delete).
 - **Backup & Audit Hub:** Per-source + Unified content-deduplicated `.vcf` snapshots with Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly), grouped collapsible Activity Log with per-account breakdowns and redacted field diffs, and Dry-Run Preview with mass-deletion guards (`> 25`).
 - **Desktop UX:** Re-orderable columns, inline cell editing across text fields, resizable contact inspector with sticky Save bar, Smart Fill signature parser (including menu bar Quick Add), and dedicated `Hygiene Fixes` navigation.
+
+### v0.3 — Desktop Polish, Mass-Deletion Guard UX, Website (`contactscraft.app`) & Local QA Tooling (Current)
+- **Public Website & Release Distribution:** Launched [contactscraft.app](https://contactscraft.app) on custom domain HTTPS with updated Light-mode product screenshots and GitHub Sponsors integration.
+- **Typography, Layout & Copy Polish:** Native medium-weight typography, refined radii/spacing, simplified non-technical provider onboarding copy, dedicated **♥ Sponsor** tab in Help, and **Check for Updates** in Help → About.
+- **Activity Log & Mass-Deletion Guard UX:** Full-row expandable Activity Log with **Expand/Collapse All**, **Changes only** filter, local timestamps, and pill diffs; auto-opened Mass-Deletion Guard sync review modal and multi-account bulk-delete impact warnings.
+- **Local Dev & QA Suite:** One-command synthetic demo launcher (`dev/run-demo.sh`), local Radicale CardDAV dev server + 7-stage live sync smoke test (`dev/carddav/`), and automated 16-screen Light/Dark UI snapshot runner (`dev/take-snapshots.sh`).
 
 ---
 
@@ -55,7 +61,7 @@
    - [x] Per-contact **Sync Health & Sources** card in the inspector (linked providers, status pills, last pushed time, truncated ETag, read-only reason, and single-contact re-sync).
 4. **Repository & Launch Assets**
    - [x] Update [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md), and [CONTRIBUTING.md](CONTRIBUTING.md) for the pure-Rust workspace layout and retire outdated Python/TypeScript references.
-   - [ ] Populate updated README screenshot slots (light/dark high-DPI screenshots + a 15-second looping GIF of multi-account sync and Duplicate Merge).
+   - [x] Populate updated README screenshot slots (light/dark high-DPI screenshots in `docs/images/` and `website/assets/`).
    - [x] Clarify LinkedIn `Connections.csv` export limitations (name + profile URL matching) in docs.
 
 ---

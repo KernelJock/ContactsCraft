@@ -129,6 +129,33 @@ cargo run --bin contactscraft-cli -- --help
 
 All integration tests (`tests/it/main.rs` per crate) use 100% synthetic contact fixtures and isolated temporary directories.
 
+### Local QA & Testing Tools (`dev/`)
+
+For hands-on UI/UX testing and end-to-end CardDAV verification without touching real accounts:
+
+```bash
+# Launch ContactsCraft with an isolated /tmp/cc-demo hub (20 synthetic contacts,
+# 3 duplicate clusters, hygiene fixtures, groups, avatars, and backup snapshot)
+./dev/run-demo.sh
+
+# Start a local Radicale CardDAV test server on http://127.0.0.1:5232 (demo / demo)
+./dev/carddav/run-local.sh
+# (Or with Docker: docker compose -f dev/carddav/docker-compose.yml up -d --build)
+
+# Seed synthetic contacts (supports --stress <N> and --conflict for live QA)
+./dev/carddav/seed.sh
+
+# Run the 7-stage live CardDAV two-way sync smoke test (pull, idempotency, photo,
+# KIND:group, 3-way conflict, mass-deletion guard >25, and cleanup)
+CONTACTSCRAFT_CARDDAV_BASE_URL=http://127.0.0.1:5232 \
+  cargo run -p contactscraft-engine --example carddav_smoke
+
+# Capture 16 Light & Dark 1280x840 UI snapshots into /tmp/cc-snapshots
+./dev/take-snapshots.sh
+```
+
+See [dev/carddav/README.md](../dev/carddav/README.md) for full local CardDAV setup details.
+
 ### Packaging & Signing macOS Builds
 
 For local development (signs with an installed Developer ID / Apple Development identity if available, or ad-hoc `-`):
@@ -140,9 +167,9 @@ For local development (signs with an installed Developer ID / Apple Development 
 For signed and Apple-notarized release artifacts (enforced by `.github/workflows/release.yml` on `v*` tags):
 
 ```bash
-./packaging/macos/package.sh --require-developer-id 0.2.1
-./packaging/macos/dmg.sh --require-notarized 0.2.1
-./packaging/macos/verify.sh --require-notarized 0.2.1
+./packaging/macos/package.sh --require-developer-id 0.3.1
+./packaging/macos/dmg.sh --require-notarized 0.3.1
+./packaging/macos/verify.sh --require-notarized 0.3.1
 ```
 
 On tagged release builds, CI **fails fast** if any of the 6 required Apple secrets (`MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `APPLE_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`) are missing, signs inside-out with Hardened Runtime + timestamps + `packaging/macos/entitlements.plist`, notarizes and staples **both** `ContactsCraft.app` and the `.dmg`, and runs strict `codesign`, `stapler validate`, and `spctl` checks before uploading release assets.
