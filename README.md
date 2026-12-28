@@ -139,6 +139,7 @@ ContactsCraft is 100% free and open-source with no subscriptions or feature payw
 
 - **Sponsor:** [GitHub Sponsors](https://github.com/sponsors/KernelJock)
 - **User Guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- **MCP Automation Setup:** [docs/MCP.md](docs/MCP.md)
 - **Architecture, Dev Setup & Tests:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Roadmap:** [ROADMAP.md](ROADMAP.md)
 - **Licenses & Attributions:** Dual-licensed under [LICENSE-MIT](LICENSE-MIT) or [LICENSE-APACHE](LICENSE-APACHE); see [NOTICE](NOTICE).

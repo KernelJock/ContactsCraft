@@ -33,18 +33,20 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 BIN_SRC="${ROOT_DIR}/target/release/contactscraft"
+CLI_BIN_SRC="${ROOT_DIR}/target/release/contactscraft-cli"
 ICON_SRC="${ROOT_DIR}/assets/app-icon/contactscraft.icns"
 PLIST_SRC="${ROOT_DIR}/apps/contactscraft/Info.plist"
 ENTITLEMENTS="${ROOT_DIR}/packaging/macos/entitlements.plist"
 
-echo "==> Building release binary (version=${VERSION})..."
-(cd "${ROOT_DIR}" && cargo build --release --bin contactscraft)
+echo "==> Building release binaries (version=${VERSION})..."
+(cd "${ROOT_DIR}" && cargo build --release --bin contactscraft --bin contactscraft-cli)
 
 echo "==> Assembling ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_SRC}" "${MACOS_DIR}/contactscraft"
-chmod +x "${MACOS_DIR}/contactscraft"
+cp "${CLI_BIN_SRC}" "${MACOS_DIR}/contactscraft-cli"
+chmod +x "${MACOS_DIR}/contactscraft" "${MACOS_DIR}/contactscraft-cli"
 cp "${ICON_SRC}" "${RESOURCES_DIR}/contactscraft.icns"
 cp "${PLIST_SRC}" "${CONTENTS_DIR}/Info.plist"
 cp "${ROOT_DIR}/LICENSE-MIT" "${ROOT_DIR}/LICENSE-APACHE" "${ROOT_DIR}/NOTICE" "${RESOURCES_DIR}/"

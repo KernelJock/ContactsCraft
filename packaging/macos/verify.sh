@@ -40,6 +40,7 @@ fi
 for required_path in \
   "${PLIST}" \
   "${APP_BUNDLE}/Contents/MacOS/contactscraft" \
+  "${APP_BUNDLE}/Contents/MacOS/contactscraft-cli" \
   "${APP_BUNDLE}/Contents/Resources/contactscraft.icns" \
   "${APP_BUNDLE}/Contents/Resources/LICENSE-MIT" \
   "${APP_BUNDLE}/Contents/Resources/LICENSE-APACHE" \

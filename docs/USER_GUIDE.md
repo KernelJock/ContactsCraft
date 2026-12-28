@@ -71,7 +71,8 @@ ContactsCraft automatically saves per-source and unified `.vcf` snapshots before
 
 ---
 
-## 7. Updates & Supporting ContactsCraft
+## 7. AI & Automation (MCP), Updates & Sponsor
 
-- Open **Help (`?`) → About** and click **Check for Updates** to check GitHub Releases for a newer version.
-- Open **Help (`?`) → ♥ Sponsor** if you'd like to support ongoing open-source development and code-signing costs via GitHub Sponsors.
+- **MCP Server (AI Assistants):** Connect Claude Desktop, Cursor, VS Code, or Antigravity to your local hub using the sandboxed `contactscraft-cli mcp` server. Copy a ready-to-paste config from **Help (`?`) → Safety & Shortcuts → AI & Automation (MCP)** or see [docs/MCP.md](MCP.md).
+- **Check for Updates:** Open **Help (`?`) → About** and click **Check for Updates** to check GitHub Releases for a newer version.
+- **Support ContactsCraft:** Open **Help (`?`) → ♥ Sponsor** if you'd like to support ongoing open-source development and code-signing costs via GitHub Sponsors.

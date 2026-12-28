@@ -3481,7 +3481,7 @@ fn render_help_modal(
                 .show(ui, |ui| match state.help_tab {
                     HelpTab::HowSyncWorks => render_help_sync_tab(ui, palette),
                     HelpTab::ConnectingAccounts => render_help_cloud_tab(ui, catalog, palette, out),
-                    HelpTab::SafetyAndShortcuts => render_help_safety_tab(ui, palette),
+                    HelpTab::SafetyAndShortcuts => render_help_safety_tab(ui, ctx, catalog, palette),
                     HelpTab::About => render_help_about_tab(ui, ctx, state, catalog, palette, out),
                     HelpTab::Sponsor => render_help_sponsor_tab(ui, ctx, catalog, palette),
                 });
@@ -3708,7 +3708,7 @@ fn render_help_cloud_tab(
     }
 }
 
-fn render_help_safety_tab(ui: &mut Ui, palette: &ThemePalette) {
+fn render_help_safety_tab(ui: &mut Ui, ctx: &Context, catalog: &Catalog, palette: &ThemePalette) {
     ui.columns(2, |cols| {
         subtle_card_frame(palette).show(&mut cols[0], |ui| {
             ui.set_min_width(ui.available_width());
@@ -3812,6 +3812,78 @@ fn render_help_safety_tab(ui: &mut Ui, palette: &ThemePalette) {
                     ui.label(RichText::new(desc).small().color(palette.text));
                     ui.end_row();
                 }
+            });
+    });
+
+    ui.add_space(10.0);
+    render_help_mcp_card(ui, ctx, catalog, palette);
+}
+
+fn build_mcp_config_snippet() -> String {
+    let (cmd, read_root, write_root) = match std::env::consts::OS {
+        "macos" => (
+            "/Applications/ContactsCraft.app/Contents/MacOS/contactscraft-cli",
+            "/Users/YOUR_USERNAME/ContactsCraft-Import",
+            "/Users/YOUR_USERNAME/ContactsCraft-Export",
+        ),
+        "windows" => (
+            "C:\\\\Program Files\\\\ContactsCraft\\\\contactscraft-cli.exe",
+            "C:\\\\Users\\\\YOUR_USERNAME\\\\ContactsCraft-Import",
+            "C:\\\\Users\\\\YOUR_USERNAME\\\\ContactsCraft-Export",
+        ),
+        _ => (
+            "/path/to/contactscraft-cli",
+            "/home/YOUR_USERNAME/ContactsCraft-Import",
+            "/home/YOUR_USERNAME/ContactsCraft-Export",
+        ),
+    };
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"contactscraft\": {{\n      \"command\": \"{cmd}\",\n      \"args\": [\n        \"mcp\",\n        \"--automation-read-root\", \"{read_root}\",\n        \"--automation-write-root\", \"{write_root}\"\n      ]\n    }}\n  }}\n}}"
+    )
+}
+
+fn render_help_mcp_card(ui: &mut Ui, ctx: &Context, catalog: &Catalog, palette: &ThemePalette) {
+    let snippet = build_mcp_config_snippet();
+    card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(catalog.tr("AI & Automation (MCP Server)"))
+                    .font(semibold_font(13.0))
+                    .color(palette.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(catalog.tr("Setup Guide")).clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(
+                        "https://github.com/KernelJock/ContactsCraft/blob/main/docs/MCP.md",
+                    ));
+                }
+                if ui.button(catalog.tr("Copy MCP Config")).clicked() {
+                    ctx.copy_text(snippet.clone());
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Connect Claude Desktop, Cursor, VS Code, or Antigravity to your local hub over stdio with 36 sandboxed tools. Both --automation-read-root and --automation-write-root are required.",
+            )
+            .small()
+            .color(palette.text_muted),
+        );
+        ui.add_space(6.0);
+        egui::Frame::NONE
+            .fill(palette.bg)
+            .stroke(egui::Stroke::new(1.0, palette.border))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(&snippet)
+                        .font(egui::FontId::monospace(11.0))
+                        .color(palette.text),
+                );
             });
     });
 }
