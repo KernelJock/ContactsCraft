@@ -478,14 +478,23 @@ fn render_sources_and_activity(
         } else {
             for evt in state.activity.iter().take(6) {
                 ui.horizontal(|ui| {
+                    let local_ts = evt.timestamp.with_timezone(&chrono::Local);
+                    let cat_label = match evt.category.as_str() {
+                        "merge" => "Merge",
+                        "sync" => "Sync",
+                        "backup" => "Backup",
+                        "details" => "Details",
+                        "contact" => "Contact",
+                        other => other,
+                    };
                     ui.label(
-                        RichText::new(evt.timestamp.format("%m-%d %H:%M").to_string())
+                        RichText::new(local_ts.format("%-I:%M %p").to_string())
                             .small()
                             .color(palette.text_muted),
                     );
                     pill_badge(
                         ui,
-                        &evt.category,
+                        cat_label,
                         palette.accent_text,
                         palette.accent_soft,
                         palette.border,

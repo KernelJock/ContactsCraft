@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use contactscraft_engine::{Engine, InMemoryCredentialStore};
-use contactscraft_ui::{ActiveModal, ContactsCraftApp, HelpTab, NavSection, ThemeMode};
+use contactscraft_ui::{ActiveModal, ContactsCraftApp, HelpTab, MergeTab, NavSection, ThemeMode};
 use eframe::egui::{self, ColorImage, ScreenshotCallback, ViewportCommand};
 
 #[derive(Clone, Copy)]
@@ -23,6 +23,7 @@ struct Shot {
     nav: fn() -> NavSection,
     modal: fn() -> ActiveModal,
     help_tab: HelpTab,
+    merge_tab: MergeTab,
 }
 
 fn shots() -> Vec<Shot> {
@@ -34,6 +35,7 @@ fn shots() -> Vec<Shot> {
             nav: || NavSection::AllContacts,
             modal: || ActiveModal::None,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Duplicates,
         });
         list.push(Shot {
             name: "dashboard",
@@ -41,20 +43,23 @@ fn shots() -> Vec<Shot> {
             nav: || NavSection::Dashboard,
             modal: || ActiveModal::None,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Duplicates,
         });
         list.push(Shot {
             name: "duplicates",
             theme,
             nav: || NavSection::Duplicates,
-            modal: || ActiveModal::None,
+            modal: || ActiveModal::MergeAndFix,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Duplicates,
         });
         list.push(Shot {
             name: "hygiene",
             theme,
             nav: || NavSection::Hygiene,
-            modal: || ActiveModal::None,
+            modal: || ActiveModal::MergeAndFix,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Hygiene,
         });
         list.push(Shot {
             name: "activity",
@@ -62,6 +67,7 @@ fn shots() -> Vec<Shot> {
             nav: || NavSection::Activity,
             modal: || ActiveModal::None,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Duplicates,
         });
         list.push(Shot {
             name: "sync-sources",
@@ -69,6 +75,7 @@ fn shots() -> Vec<Shot> {
             nav: || NavSection::SyncSources,
             modal: || ActiveModal::None,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Duplicates,
         });
         list.push(Shot {
             name: "help-about",
@@ -76,6 +83,7 @@ fn shots() -> Vec<Shot> {
             nav: || NavSection::AllContacts,
             modal: || ActiveModal::Help,
             help_tab: HelpTab::About,
+            merge_tab: MergeTab::Duplicates,
         });
         list.push(Shot {
             name: "help-sponsor",
@@ -83,6 +91,7 @@ fn shots() -> Vec<Shot> {
             nav: || NavSection::AllContacts,
             modal: || ActiveModal::Help,
             help_tab: HelpTab::Sponsor,
+            merge_tab: MergeTab::Duplicates,
         });
     }
     list
@@ -109,6 +118,7 @@ impl SnapshotRunner {
         state.nav = (shot.nav)();
         state.active_modal = (shot.modal)();
         state.help_tab = shot.help_tab;
+        state.merge_tab = shot.merge_tab;
         self.applied_index = Some(self.index);
         self.settle_frames = 3;
         self.awaiting_capture = false;

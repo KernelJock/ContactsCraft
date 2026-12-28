@@ -235,7 +235,7 @@ pub fn render_sync_sources(
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                let btn_reserve = if cfg!(target_os = "macos") { 265.0 } else { 125.0 };
+                                let btn_reserve = if cfg!(target_os = "macos") { 295.0 } else { 145.0 };
                                 let text_w = (ui.available_width() - btn_reserve).max(200.0);
                                 ui.vertical(|ui| {
                                     ui.set_max_width(text_w);
