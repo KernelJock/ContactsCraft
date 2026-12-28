@@ -3866,7 +3866,7 @@ fn render_help_mcp_card(ui: &mut Ui, ctx: &Context, catalog: &Catalog, palette: 
         ui.add_space(4.0);
         ui.label(
             RichText::new(
-                "Connect Claude Desktop, Cursor, VS Code, or Antigravity to your local hub over stdio with 36 sandboxed tools. Both --automation-read-root and --automation-write-root are required.",
+                "Connect Claude Desktop, Cursor, VS Code, or Antigravity to your local hub over stdio with 40 sandboxed tools. Both --automation-read-root and --automation-write-root are required.",
             )
             .small()
             .color(palette.text_muted),

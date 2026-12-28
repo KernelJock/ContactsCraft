@@ -47,12 +47,14 @@ Most people have contacts fragmented across work email, personal Gmail, iCloud, 
 
 ## Power-User Tools Included
 
-- **Inline Editing &amp; Bulk Field Editing** — Edit text fields directly in the table or select multiple contacts to batch-update Company, Title, Workspace Separation, Pin status, Groups, or Notes in one action—with an automatic `.vcf` backup saved before changes apply.
+- **Inline Editing, Undo/Redo &amp; Bulk Field Editing** — Edit text fields directly in the table, undo/redo edits (`⌘Z` / `⇧⌘Z`), or select multiple contacts to batch-update Company, Title, Workspace Separation, Pin status, Groups, or Notes in one action—with an automatic `.vcf` backup saved before changes apply.
+- **3-Way Conflict Resolution &amp; Per-Contact Sync Health** — Resolve simultaneous local/remote edits side-by-side (**Keep Local**, **Keep Remote**, or **Pick Field-by-Field**) and inspect linked providers, status pills, and 1-click single-contact **Re-sync** right in the inspector.
+- **Rich Contact Cards, Quick Actions &amp; vCard QR Codes** — Store nicknames, pronouns, phonetic names, birthdays/anniversaries, relationships, URLs, and custom fields; trigger 1-click email, call, SMS, FaceTime, Maps, or **Find on LinkedIn** actions; and share any contact offline via a scannable **vCard QR code**.
 - **Menu Bar / System Tray &amp; Quick Add** — Keep ContactsCraft running quietly in your macOS Menu Bar or Windows/Linux System Tray with per-account scheduled background sync, one-click **Sync Now**, and **Quick Add** via Smart Fill.
-- **Unified Groups &amp; Lists** — Organize your contacts once and keep groups synced across Apple Lists, Google Labels, and Microsoft Categories.
+- **Unified Groups, Custom Smart Filters &amp; Flexible Exports** — Sync groups across Apple Lists, Google Labels, and Microsoft Categories; build rule-based **Smart Views**; and export `.vcf`, `.csv`, **`.ics` birthday/anniversary calendars**, **printable contact lists**, or **3-column mailing labels**.
 - **Smart Fill &amp; Guided Imports** — Paste raw email signatures or text into **Smart Fill** (available from **+ New** or the Menu Bar) to extract fields, or import `.vcf`, `.csv`, and LinkedIn `Connections.csv` files (matched by name and profile URL).
-- **Customizable Table &amp; Density** — Drag-to-reorder, sortable, filterable, and resizable columns, **Comfy** and **Compact** row spacing, A–Z jump bar, and saved **Smart Views**.
-- **Keyboard-First, Themeable &amp; Automation-Ready** — Instant search (`⌘K` / `/`), quick-create (`n`), **Light / Dark / Auto** themes, and a companion headless CLI + sandboxed MCP server (`contactscraft-cli`).
+- **Customizable Table &amp; Density** — Drag-to-reorder, sortable, filterable, and resizable columns, **Comfy** and **Compact** row spacing, and an A–Z jump bar.
+- **Keyboard-First, Themeable &amp; AI/MCP Ready** — Instant search (`⌘K` / `/`), quick-create (`n`), **Light / Dark / Auto** themes, and a companion headless CLI + sandboxed **40-tool MCP server** (`contactscraft-cli mcp`) with standard tool safety annotations.
 
 ---
 

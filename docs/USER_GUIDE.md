@@ -26,6 +26,8 @@ Each connected account has its own sync mode dropdown:
 
 You can also use the **On/Off switch** on any card to temporarily pause syncing for that account without disconnecting it, or click the **pencil icon** next to an account name to rename it (for example, `Personal Google` or `Work Google`).
 
+- **3-Way Sync Conflicts:** If the same contact changes both locally and in a cloud account between syncs, ContactsCraft never silently overwrites your data. Click the **Conflicts** banner or badge to open the **Conflict Resolution** modal and choose **Keep Local**, **Keep Remote**, or **Pick Field-by-Field** to combine changes cleanly.
+
 ---
 
 ## 3. Finding Duplicates & Running Hygiene Fixes
@@ -36,12 +38,15 @@ You can also use the **On/Off switch** on any card to temporarily pause syncing 
 
 ---
 
-## 4. Groups, Smart Fill & Imports
+## 4. Inspector, Quick Actions, Smart Filters & Imports
 
-- **Groups & Lists:** Organize contacts into groups in the left sidebar. Groups sync with Google Labels, Microsoft Categories, and Apple iCloud Lists.
-- **Inline Editing:** Double-click text cells in the contacts table to edit values directly without opening the full inspector.
+- **Rich Contact Fields & Quick Actions:** Open any contact in the right-hand inspector to edit extended fields—including nicknames, pronouns, phonetic names, birthdays & anniversaries, relationships, website/social URLs, and custom key-value fields. Use 1-click quick actions to send email (`mailto:`), call (`tel:`), message (`sms:`), FaceTime, copy values, open addresses in Maps, or run a **Find on LinkedIn** lookup.
+- **1-Click vCard QR Code Sharing:** Click the **QR Code** button in any contact's inspector to generate a scannable vCard QR code so someone can add your contact card straight to their phone camera—no internet required.
+- **Per-Contact Sync Health:** Inspect the **Sync Health** card inside a contact's details panel to see every linked provider, live sync status pills, ETag metadata, and trigger a single-contact **Re-sync** on demand.
+- **Groups & Custom Smart Filters:** Organize contacts into synced **Groups & Lists** (Google Labels, Microsoft Categories, Apple iCloud Lists) or create rule-based **Smart Filters** (Smart Views) in the left sidebar to dynamically slice contacts by company, profile, missing fields, or custom criteria.
+- **Inline Editing & Undo / Redo:** Double-click text cells in the contacts table to edit values directly without opening the full inspector, and use **`⌘Z`** / **`⇧⌘Z`** (or **`Ctrl+Z`** / **`Ctrl+Shift+Z`**) for in-session Undo and Redo.
 - **Smart Fill & Menu Bar Quick Add:** Open any contact, click **+ New**, or choose **Quick Add** from the Menu Bar icon, click **Smart Fill**, and paste an email signature or block of contact text to extract name, email, phone, company, and address automatically.
-- **Import & Export:** Click **Import / Export** in the top bar to import `.vcf`, `.csv`, or LinkedIn `Connections.csv` files (matched by name and profile URL), or export `.csv` / `.vcf` files anytime.
+- **Import & Export:** Click **Import / Export** in the top bar to import `.vcf`, `.csv`, or LinkedIn `Connections.csv` files (matched by name and profile URL), or export as **vCard (`.vcf`)**, **CSV (`.csv`)**, **Birthday & Anniversary Calendar (`.ics`)**, **Printable Contact List (`.html`)**, or **3-Column Mailing Labels (`.html`)**.
 
 ---
 
@@ -56,6 +61,7 @@ Click **Display** in the top bar to customize:
 **Keyboard Shortcuts:**
 - `⌘K` or `/` — Focus the search bar
 - `n` — Create a new contact
+- `⌘Z` / `⇧⌘Z` — Undo / Redo recent contact edits
 - `Esc` — Close open dialogs or the contact details panel
 
 ---

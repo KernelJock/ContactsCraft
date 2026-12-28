@@ -11,52 +11,440 @@ use contactscraft_core::{
     BackupProvider, BackupReason, CanonicalContact, ContactProfile, EmailEntry, GroupProviderKind,
     HygieneIssueType, MergeFieldOverrides, PhoneEntry, SmartFilter,
 };
-use contactscraft_engine::{Command, Engine, ExportFormat};
+use contactscraft_engine::{Command, CommandOutput, ConflictResolution, Engine, ExportFormat};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 const MAX_MCP_LINE_BYTES: u64 = 2 * 1024 * 1024;
 
+fn tool_with_annotations(
+    name: &str,
+    description: &str,
+    input_schema: Value,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool,
+) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": input_schema,
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        }
+    })
+}
+
+fn ro_tool(name: &str, description: &str, input_schema: Value) -> Value {
+    tool_with_annotations(name, description, input_schema, true, false, true, false)
+}
+
+fn write_tool(name: &str, description: &str, input_schema: Value, idempotent: bool) -> Value {
+    tool_with_annotations(
+        name,
+        description,
+        input_schema,
+        false,
+        false,
+        idempotent,
+        false,
+    )
+}
+
+fn destructive_tool(name: &str, description: &str, input_schema: Value, idempotent: bool) -> Value {
+    tool_with_annotations(
+        name,
+        description,
+        input_schema,
+        false,
+        true,
+        idempotent,
+        false,
+    )
+}
+
+fn network_tool(name: &str, description: &str, input_schema: Value, destructive: bool) -> Value {
+    tool_with_annotations(
+        name,
+        description,
+        input_schema,
+        false,
+        destructive,
+        false,
+        true,
+    )
+}
+
+fn contact_and_group_tools() -> Vec<Value> {
+    vec![
+        ro_tool(
+            "health",
+            "Return workspace health and safety constants.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        ro_tool(
+            "list_contacts",
+            "List contacts with optional search query.",
+            json!({ "type": "object", "properties": { "query": { "type": "string" } } }),
+        ),
+        ro_tool(
+            "get_contact",
+            "Get a contact by UUID.",
+            json!({ "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }),
+        ),
+        write_tool(
+            "create_contact",
+            "Create a new canonical contact.",
+            json!({
+                "type": "object",
+                "required": ["first_name"],
+                "properties": {
+                    "first_name": { "type": "string" },
+                    "last_name": { "type": "string" },
+                    "email": { "type": "string" },
+                    "phone": { "type": "string" },
+                    "company": { "type": "string" }
+                }
+            }),
+            false,
+        ),
+        write_tool(
+            "update_contact",
+            "Replace an existing canonical contact JSON payload.",
+            json!({ "type": "object", "required": ["contact"], "properties": { "contact": { "type": "object" } } }),
+            true,
+        ),
+        write_tool(
+            "patch_contact",
+            "Update specific fields on an existing contact without sending the full contact JSON.",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "first_name": { "type": "string" },
+                    "last_name": { "type": "string" },
+                    "nick_name": { "type": ["string", "null"] },
+                    "pronouns": { "type": ["string", "null"] },
+                    "company": { "type": ["string", "null"] },
+                    "title": { "type": ["string", "null"] },
+                    "birthday": { "type": ["string", "null"] },
+                    "anniversary": { "type": ["string", "null"] },
+                    "notes": { "type": ["string", "null"] },
+                    "profile": { "type": "string", "enum": ["work", "personal", "shared"] },
+                    "pinned": { "type": "boolean" },
+                    "add_email": { "type": "string" },
+                    "email_label": { "type": "string" },
+                    "add_phone": { "type": "string" },
+                    "phone_label": { "type": "string" }
+                }
+            }),
+            true,
+        ),
+        write_tool(
+            "bulk_update_contacts",
+            "Bulk update fields on multiple contact UUIDs.",
+            json!({
+                "type": "object",
+                "required": ["contact_ids"],
+                "properties": {
+                    "contact_ids": { "type": "array", "items": { "type": "string" } },
+                    "company": { "type": "string" },
+                    "title": { "type": "string" },
+                    "profile": { "type": "string" },
+                    "pinned": { "type": "boolean" },
+                    "clear_notes": { "type": "boolean" }
+                }
+            }),
+            true,
+        ),
+        destructive_tool(
+            "delete_contact",
+            "Move a contact into 90-day Trash.",
+            json!({ "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }),
+            true,
+        ),
+        destructive_tool(
+            "bulk_delete_contacts",
+            "Move multiple contacts into 90-day Trash (enforces mass-deletion guard unless force=true).",
+            json!({
+                "type": "object",
+                "required": ["contact_ids"],
+                "properties": {
+                    "contact_ids": { "type": "array", "items": { "type": "string" } },
+                    "force": { "type": "boolean" }
+                }
+            }),
+            true,
+        ),
+        write_tool(
+            "set_contact_avatar",
+            "Set or clear a contact photo (base64-encoded image bytes, or null to remove).",
+            json!({
+                "type": "object",
+                "required": ["contact_id"],
+                "properties": {
+                    "contact_id": { "type": "string" },
+                    "base64_bytes": { "type": ["string", "null"] }
+                }
+            }),
+            true,
+        ),
+        ro_tool(
+            "parse_signature",
+            "Extract contact fields from raw signature text.",
+            json!({ "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } }),
+        ),
+        ro_tool(
+            "list_groups",
+            "List unified contact groups.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        write_tool(
+            "create_group",
+            "Create a contact group.",
+            json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "member_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            false,
+        ),
+        write_tool(
+            "update_group",
+            "Rename or update members on a contact group.",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "member_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            true,
+        ),
+        destructive_tool(
+            "delete_group",
+            "Delete a contact group.",
+            json!({ "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }),
+            true,
+        ),
+        ro_tool(
+            "list_smart_filters",
+            "List saved Smart Filters.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        write_tool(
+            "save_smart_filter",
+            "Create or update a Smart Filter.",
+            json!({ "type": "object", "required": ["filter"], "properties": { "filter": { "type": "object" } } }),
+            true,
+        ),
+        destructive_tool(
+            "delete_smart_filter",
+            "Delete a Smart Filter by ID.",
+            json!({ "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }),
+            true,
+        ),
+        ro_tool(
+            "evaluate_smart_filter",
+            "Return matching contact UUIDs for a Smart Filter.",
+            json!({ "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }),
+        ),
+    ]
+}
+
+fn sync_and_maintenance_tools() -> Vec<Value> {
+    vec![
+        ro_tool(
+            "scan_duplicates",
+            "Run Union-Find duplicate clustering.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        destructive_tool(
+            "merge_contacts",
+            "Merge two or more duplicate contacts.",
+            json!({
+                "type": "object",
+                "required": ["contact_ids"],
+                "properties": {
+                    "contact_ids": { "type": "array", "items": { "type": "string" } },
+                    "primary_id": { "type": "string" },
+                    "overrides": { "type": "object" }
+                }
+            }),
+            false,
+        ),
+        destructive_tool(
+            "merge_all_exact",
+            "Batch-merge all exact-match duplicate clusters.",
+            json!({ "type": "object", "properties": {} }),
+            true,
+        ),
+        write_tool(
+            "ignore_duplicate_pair",
+            "Ignore a pair of contact UUIDs in future duplicate scans.",
+            json!({ "type": "object", "required": ["a", "b"], "properties": { "a": { "type": "string" }, "b": { "type": "string" } } }),
+            true,
+        ),
+        ro_tool(
+            "scan_hygiene",
+            "Scan for duplicate fields, unformatted phones, and empty stubs.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        write_tool(
+            "apply_hygiene_fix",
+            "Apply one hygiene fix to a contact.",
+            json!({
+                "type": "object",
+                "required": ["contact_id", "issue_type"],
+                "properties": {
+                    "contact_id": { "type": "string" },
+                    "issue_type": { "type": "string" }
+                }
+            }),
+            true,
+        ),
+        ro_tool(
+            "list_accounts",
+            "List configured sync accounts.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        ro_tool(
+            "sync_preview",
+            "Compute read-only outbound Sync Dry-Run Preview.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        network_tool(
+            "sync_run",
+            "Run an async sync cycle across enabled accounts.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "provider": { "type": "string" },
+                    "force": { "type": "boolean" }
+                }
+            }),
+            true,
+        ),
+        ro_tool(
+            "list_conflicts",
+            "List unresolved 3-way sync conflicts awaiting resolution.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        write_tool(
+            "resolve_conflict",
+            "Resolve a 3-way sync conflict using keep_local, keep_remote, or custom contact payload.",
+            json!({
+                "type": "object",
+                "required": ["conflict_id", "strategy"],
+                "properties": {
+                    "conflict_id": { "type": "string" },
+                    "strategy": { "type": "string", "enum": ["keep_local", "keep_remote", "custom"] },
+                    "contact": { "type": "object" }
+                }
+            }),
+            true,
+        ),
+        write_tool(
+            "resync_contact",
+            "Queue a single contact for re-sync on one or all linked accounts.",
+            json!({
+                "type": "object",
+                "required": ["contact_id"],
+                "properties": {
+                    "contact_id": { "type": "string" },
+                    "account_id": { "type": "string" }
+                }
+            }),
+            true,
+        ),
+        ro_tool(
+            "list_trash",
+            "List recoverable contacts in 90-day Trash.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        write_tool(
+            "restore_trash",
+            "Restore a contact from 90-day Trash.",
+            json!({ "type": "object", "required": ["contact_id"], "properties": { "contact_id": { "type": "string" } } }),
+            true,
+        ),
+        destructive_tool(
+            "purge_trash",
+            "Permanently purge one contact (or all Trash when omitted).",
+            json!({ "type": "object", "properties": { "contact_id": { "type": "string" } } }),
+            true,
+        ),
+        ro_tool(
+            "list_backups",
+            "List saved .vcf backup snapshots.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        write_tool(
+            "create_backup",
+            "Create a manual unified .vcf backup snapshot.",
+            json!({ "type": "object", "properties": {} }),
+            false,
+        ),
+        network_tool(
+            "restore_backup",
+            "Restore contacts from a named .vcf snapshot (optionally pushing to cloud).",
+            json!({
+                "type": "object",
+                "required": ["provider", "filename"],
+                "properties": {
+                    "provider": { "type": "string" },
+                    "filename": { "type": "string" },
+                    "push_to_cloud": { "type": "boolean" }
+                }
+            }),
+            true,
+        ),
+        write_tool(
+            "import_file",
+            "Import a .vcf or .csv file inside --automation-read-root.",
+            json!({ "type": "object", "required": ["path"], "properties": { "path": { "type": "string" } } }),
+            false,
+        ),
+        write_tool(
+            "export_file",
+            "Export contacts inside --automation-write-root as vcf, csv, ics, printable_list_html, or mailing_labels_html.",
+            json!({
+                "type": "object",
+                "required": ["path", "format"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "format": {
+                        "type": "string",
+                        "enum": ["vcf", "csv", "ics", "printable_list_html", "mailing_labels_html"]
+                    },
+                    "contact_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            true,
+        ),
+        ro_tool(
+            "list_activity",
+            "List redacted audit/activity events.",
+            json!({ "type": "object", "properties": { "limit": { "type": "integer" } } }),
+        ),
+    ]
+}
+
 fn tool_definitions() -> Value {
-    json!([
-        { "name": "health", "description": "Return workspace health and safety constants.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "list_contacts", "description": "List contacts with optional search query.", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } } },
-        { "name": "get_contact", "description": "Get a contact by UUID.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } },
-        { "name": "create_contact", "description": "Create a new canonical contact.", "inputSchema": { "type": "object", "required": ["first_name"], "properties": { "first_name": { "type": "string" }, "last_name": { "type": "string" }, "email": { "type": "string" }, "phone": { "type": "string" }, "company": { "type": "string" } } } },
-        { "name": "update_contact", "description": "Replace an existing canonical contact JSON payload.", "inputSchema": { "type": "object", "required": ["contact"], "properties": { "contact": { "type": "object" } } } },
-        { "name": "bulk_update_contacts", "description": "Bulk update fields on multiple contact UUIDs.", "inputSchema": { "type": "object", "required": ["contact_ids"], "properties": { "contact_ids": { "type": "array", "items": { "type": "string" } }, "company": { "type": "string" }, "title": { "type": "string" }, "profile": { "type": "string" }, "pinned": { "type": "boolean" }, "clear_notes": { "type": "boolean" } } } },
-        { "name": "delete_contact", "description": "Move a contact into 90-day Trash.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } },
-        { "name": "bulk_delete_contacts", "description": "Move multiple contacts into 90-day Trash (enforces mass-deletion guard unless force=true).", "inputSchema": { "type": "object", "required": ["contact_ids"], "properties": { "contact_ids": { "type": "array", "items": { "type": "string" } }, "force": { "type": "boolean" } } } },
-        { "name": "set_contact_avatar", "description": "Set or clear a contact photo (base64-encoded image bytes, or null to remove).", "inputSchema": { "type": "object", "required": ["contact_id"], "properties": { "contact_id": { "type": "string" }, "base64_bytes": { "type": ["string", "null"] } } } },
-        { "name": "parse_signature", "description": "Extract contact fields from raw signature text.", "inputSchema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } },
-        { "name": "list_groups", "description": "List unified contact groups.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "create_group", "description": "Create a contact group.", "inputSchema": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "member_ids": { "type": "array", "items": { "type": "string" } } } } },
-        { "name": "update_group", "description": "Rename or update members on a contact group.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "member_ids": { "type": "array", "items": { "type": "string" } } } } },
-        { "name": "delete_group", "description": "Delete a contact group.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } },
-        { "name": "list_smart_filters", "description": "List saved Smart Filters.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "save_smart_filter", "description": "Create or update a Smart Filter.", "inputSchema": { "type": "object", "required": ["filter"], "properties": { "filter": { "type": "object" } } } },
-        { "name": "delete_smart_filter", "description": "Delete a Smart Filter by ID.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } },
-        { "name": "evaluate_smart_filter", "description": "Return matching contact UUIDs for a Smart Filter.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } },
-        { "name": "scan_duplicates", "description": "Run Union-Find duplicate clustering.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "merge_contacts", "description": "Merge two or more duplicate contacts.", "inputSchema": { "type": "object", "required": ["contact_ids"], "properties": { "contact_ids": { "type": "array", "items": { "type": "string" } }, "primary_id": { "type": "string" }, "overrides": { "type": "object" } } } },
-        { "name": "merge_all_exact", "description": "Batch-merge all exact-match duplicate clusters.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "ignore_duplicate_pair", "description": "Ignore a pair of contact UUIDs in future duplicate scans.", "inputSchema": { "type": "object", "required": ["a", "b"], "properties": { "a": { "type": "string" }, "b": { "type": "string" } } } },
-        { "name": "scan_hygiene", "description": "Scan for duplicate fields, unformatted phones, and empty stubs.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "apply_hygiene_fix", "description": "Apply one hygiene fix to a contact.", "inputSchema": { "type": "object", "required": ["contact_id", "issue_type"], "properties": { "contact_id": { "type": "string" }, "issue_type": { "type": "string" } } } },
-        { "name": "list_accounts", "description": "List configured sync accounts.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "sync_preview", "description": "Compute read-only outbound Sync Dry-Run Preview.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "sync_run", "description": "Run an async sync cycle across enabled accounts.", "inputSchema": { "type": "object", "properties": { "provider": { "type": "string" }, "force": { "type": "boolean" } } } },
-        { "name": "list_trash", "description": "List recoverable contacts in 90-day Trash.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "restore_trash", "description": "Restore a contact from 90-day Trash.", "inputSchema": { "type": "object", "required": ["contact_id"], "properties": { "contact_id": { "type": "string" } } } },
-        { "name": "purge_trash", "description": "Permanently purge one contact (or all Trash when omitted).", "inputSchema": { "type": "object", "properties": { "contact_id": { "type": "string" } } } },
-        { "name": "list_backups", "description": "List saved .vcf backup snapshots.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "create_backup", "description": "Create a manual unified .vcf backup snapshot.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "restore_backup", "description": "Restore contacts from a named .vcf snapshot.", "inputSchema": { "type": "object", "required": ["provider", "filename"], "properties": { "provider": { "type": "string" }, "filename": { "type": "string" }, "push_to_cloud": { "type": "boolean" } } } },
-        { "name": "import_file", "description": "Import a .vcf or .csv file inside --automation-read-root.", "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": { "type": "string" } } } },
-        { "name": "export_file", "description": "Export contacts to .vcf or .csv inside --automation-write-root.", "inputSchema": { "type": "object", "required": ["path", "format"], "properties": { "path": { "type": "string" }, "format": { "type": "string", "enum": ["vcf", "csv"] } } } },
-        { "name": "list_activity", "description": "List redacted audit/activity events.", "inputSchema": { "type": "object", "properties": { "limit": { "type": "integer" } } } }
-    ])
+    let mut tools = contact_and_group_tools();
+    tools.extend(sync_and_maintenance_tools());
+    Value::Array(tools)
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -300,6 +688,43 @@ fn map_dedupe_sync_tool(name: &str, args: &Value) -> Result<Option<Command>, Str
                 .map(str::to_owned),
             force: args.get("force").and_then(Value::as_bool).unwrap_or(false),
         },
+        "list_conflicts" => Command::ListConflicts,
+        "resolve_conflict" => {
+            let conflict_id = req_str(args, "conflict_id")?.to_owned();
+            let strategy = req_str(args, "strategy")?;
+            let resolution = match strategy {
+                "keep_local" => ConflictResolution::KeepLocal,
+                "keep_remote" => ConflictResolution::KeepRemote,
+                "custom" => {
+                    let val = args.get("contact").cloned().ok_or_else(|| {
+                        "missing required object argument 'contact' for custom strategy".to_owned()
+                    })?;
+                    let contact: CanonicalContact = serde_json::from_value(val)
+                        .map_err(|e| format!("invalid custom contact: {e}"))?;
+                    ConflictResolution::Custom {
+                        contact: Box::new(contact),
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "invalid strategy '{other}': expected keep_local, keep_remote, or custom"
+                    ));
+                }
+            };
+            Command::ResolveConflict {
+                conflict_id,
+                resolution,
+            }
+        }
+        "resync_contact" => Command::ResyncContact {
+            contact_id: req_uuid(args, "contact_id")?,
+            account_id: args
+                .get("account_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        },
         _ => return Ok(None),
     };
     Ok(Some(cmd))
@@ -383,6 +808,119 @@ fn map_tool_to_command(name: &str, args: &Value) -> Result<Command, String> {
     }
 }
 
+fn apply_optional_string_patch(args: &Value, key: &str, target: &mut Option<String>) {
+    match args.get(key) {
+        Some(Value::Null) => *target = None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            *target = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        _ => {}
+    }
+}
+
+fn apply_contact_patch(contact: &mut CanonicalContact, args: &Value) -> Result<(), String> {
+    if let Some(s) = args.get("first_name").and_then(Value::as_str) {
+        contact.first_name = s.trim().to_owned();
+    }
+    if let Some(s) = args.get("last_name").and_then(Value::as_str) {
+        contact.last_name = s.trim().to_owned();
+    }
+    apply_optional_string_patch(args, "nick_name", &mut contact.nick_name);
+    apply_optional_string_patch(args, "pronouns", &mut contact.pronouns);
+    apply_optional_string_patch(args, "company", &mut contact.company);
+    apply_optional_string_patch(args, "title", &mut contact.title);
+    apply_optional_string_patch(args, "birthday", &mut contact.birthday);
+    apply_optional_string_patch(args, "anniversary", &mut contact.anniversary);
+    apply_optional_string_patch(args, "notes", &mut contact.notes);
+    if let Some(raw) = args.get("profile").and_then(Value::as_str) {
+        contact.profile = serde_json::from_value::<ContactProfile>(Value::String(raw.to_owned()))
+            .map_err(|e| format!("invalid profile: {e}"))?;
+    }
+    if let Some(pinned) = args.get("pinned").and_then(Value::as_bool) {
+        contact.pinned = pinned;
+    }
+    if let Some(email) = args
+        .get("add_email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let label = args
+            .get("email_label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Work");
+        contact.emails.push(EmailEntry {
+            label: label.to_owned(),
+            email: email.to_owned(),
+        });
+    }
+    if let Some(phone) = args
+        .get("add_phone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let label = args
+            .get("phone_label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Mobile");
+        contact.phones.push(PhoneEntry {
+            label: label.to_owned(),
+            number: phone.to_owned(),
+            country_code: None,
+        });
+    }
+    Ok(())
+}
+
+async fn execute_tool_call(engine: &mut Engine, tool_name: &str, args: &Value) -> Value {
+    let result = if tool_name == "patch_contact" {
+        execute_patch_contact(engine, args).await
+    } else {
+        match map_tool_to_command(tool_name, args) {
+            Ok(cmd) => engine
+                .dispatch_async(cmd)
+                .await
+                .map_err(|err| err.to_string()),
+            Err(err_msg) => Err(err_msg),
+        }
+    };
+    match result {
+        Ok(out) => {
+            let text = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_owned());
+            json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false
+            })
+        }
+        Err(err_msg) => json!({
+            "content": [{ "type": "text", "text": err_msg }],
+            "isError": true
+        }),
+    }
+}
+
+async fn execute_patch_contact(engine: &mut Engine, args: &Value) -> Result<CommandOutput, String> {
+    let id = req_uuid(args, "id")?;
+    let existing = engine
+        .dispatch_async(Command::GetContact { id })
+        .await
+        .map_err(|err| err.to_string())?;
+    let CommandOutput::Contact(mut contact) = existing else {
+        return Err(format!("contact '{id}' not found"));
+    };
+    apply_contact_patch(&mut contact, args)?;
+    engine
+        .dispatch_async(Command::UpdateContact { contact })
+        .await
+        .map_err(|err| err.to_string())
+}
+
 fn invalid_request(id: Value, msg: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -432,25 +970,7 @@ async fn handle_request(engine: &mut Engine, req: &Value) -> Option<Value> {
             let params = obj.get("params").unwrap_or(&Value::Null);
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").unwrap_or(&Value::Null);
-            let tool_result = match map_tool_to_command(tool_name, args) {
-                Ok(cmd) => match engine.dispatch_async(cmd).await {
-                    Ok(out) => {
-                        let text = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_owned());
-                        json!({
-                            "content": [{ "type": "text", "text": text }],
-                            "isError": false
-                        })
-                    }
-                    Err(err) => json!({
-                        "content": [{ "type": "text", "text": err.to_string() }],
-                        "isError": true
-                    }),
-                },
-                Err(err_msg) => json!({
-                    "content": [{ "type": "text", "text": err_msg }],
-                    "isError": true
-                }),
-            };
+            let tool_result = execute_tool_call(engine, tool_name, args).await;
             json!({
                 "jsonrpc": "2.0",
                 "id": resp_id,

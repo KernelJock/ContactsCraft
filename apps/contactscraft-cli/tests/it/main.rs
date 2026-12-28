@@ -90,6 +90,61 @@ fn mcp_refuses_to_start_without_both_roots() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+fn assert_mcp_tool_metadata(tools: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let tool_arr = tools
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .ok_or("missing tools array")?;
+    assert_eq!(tool_arr.len(), 40);
+    for tool in tool_arr {
+        assert!(
+            tool.pointer("/annotations/readOnlyHint")
+                .and_then(Value::as_bool)
+                .is_some(),
+            "missing readOnlyHint annotation on tool: {tool}"
+        );
+        assert!(
+            tool.pointer("/annotations/destructiveHint")
+                .and_then(Value::as_bool)
+                .is_some(),
+            "missing destructiveHint annotation on tool: {tool}"
+        );
+    }
+    let find_tool = |name: &str| {
+        tool_arr
+            .iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+    };
+    assert_eq!(
+        find_tool("list_contacts")
+            .and_then(|t| t.pointer("/annotations/readOnlyHint"))
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        find_tool("delete_contact")
+            .and_then(|t| t.pointer("/annotations/destructiveHint"))
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    for expected in [
+        "patch_contact",
+        "list_conflicts",
+        "resolve_conflict",
+        "resync_contact",
+    ] {
+        assert!(find_tool(expected).is_some(), "missing tool {expected}");
+    }
+    assert_eq!(
+        find_tool("export_file")
+            .and_then(|t| t.pointer("/inputSchema/properties/format/enum"))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(5)
+    );
+    Ok(())
+}
+
 #[test]
 fn mcp_stdio_initialize_tools_and_sandbox_enforcement() -> Result<(), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_contactscraft-cli");
@@ -149,12 +204,7 @@ fn mcp_stdio_initialize_tools_and_sandbox_enforcement() -> Result<(), Box<dyn st
         &mut reader,
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
     )?;
-    assert!(
-        tools
-            .pointer("/result/tools")
-            .and_then(Value::as_array)
-            .is_some_and(|a| a.len() >= 30)
-    );
+    assert_mcp_tool_metadata(&tools)?;
 
     // Non-object JSON-RPC payload returns -32600 Invalid Request.
     let bad_env = send(&mut stdin, &mut reader, json!([1, 2, 3]))?;
@@ -193,6 +243,76 @@ fn mcp_stdio_initialize_tools_and_sandbox_enforcement() -> Result<(), Box<dyn st
             .get("phones")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty)
+    );
+
+    // patch_contact updates partial fields while preserving existing values.
+    let contact_id = contact_val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing created contact id")?;
+    let patched = send(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "patch_contact",
+                "arguments": {
+                    "id": contact_id,
+                    "company": "Acme Labs",
+                    "pinned": true,
+                    "add_email": "clean@acme.example"
+                }
+            }
+        }),
+    )?;
+    assert_eq!(
+        patched.pointer("/result/isError").and_then(Value::as_bool),
+        Some(false)
+    );
+    let patched_text = patched
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or("missing patched text")?;
+    let patched_val: Value = serde_json::from_str(patched_text)?;
+    assert_eq!(
+        patched_val.get("first_name").and_then(Value::as_str),
+        Some("Clean")
+    );
+    assert_eq!(
+        patched_val.get("company").and_then(Value::as_str),
+        Some("Acme Labs")
+    );
+    assert_eq!(
+        patched_val.get("pinned").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        patched_val
+            .get("emails")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+
+    // list_conflicts succeeds with an empty conflicts list.
+    let conflicts = send(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": { "name": "list_conflicts", "arguments": {} }
+        }),
+    )?;
+    assert_eq!(
+        conflicts
+            .pointer("/result/isError")
+            .and_then(Value::as_bool),
+        Some(false)
     );
 
     // Import inside read root succeeds.
@@ -257,6 +377,26 @@ fn mcp_stdio_initialize_tools_and_sandbox_enforcement() -> Result<(), Box<dyn st
         exp_bad.pointer("/result/isError").and_then(Value::as_bool),
         Some(true)
     );
+
+    // Export .ics calendar format inside write root succeeds.
+    let exp_ics = send(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "export_file",
+                "arguments": { "path": write_dir.join("dates.ics"), "format": "ics" }
+            }
+        }),
+    )?;
+    assert_eq!(
+        exp_ics.pointer("/result/isError").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert!(write_dir.join("dates.ics").is_file());
 
     drop(stdin);
     let status = child.wait()?;
