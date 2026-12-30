@@ -1088,10 +1088,28 @@ fn render_welcome_onboarding(ui: &mut Ui, palette: &ThemePalette, out: &mut Tabl
                         "Connect iCloud",
                     ),
                     (
+                        ProviderKind::Yahoo,
+                        "Yahoo",
+                        "Yahoo Mail & Contacts",
+                        "Connect Yahoo",
+                    ),
+                    (
                         ProviderKind::MacOs,
                         "Local macOS Contacts",
                         "Sync with this Mac's Contacts app",
                         "Connect macOS",
+                    ),
+                    (
+                        ProviderKind::Nextcloud,
+                        "Nextcloud",
+                        "1-click self-hosted contacts sync",
+                        "Connect Nextcloud",
+                    ),
+                    (
+                        ProviderKind::CardDav,
+                        "Other Email / Server",
+                        "Fastmail, Infomaniak, Mailbox, Custom",
+                        "Connect Server",
                     ),
                 ];
 

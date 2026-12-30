@@ -1,0 +1,18 @@
+BEGIN:VCARD
+VERSION:4.0
+UID:dddddddd-4444-4444-8444-444444444444
+N:Lindqvist;Clara;;;
+FN:Clara Lindqvist
+ORG:Nordic Freight
+TITLE:Head of Design
+EMAIL;TYPE=WORK:clara.lindqvist@example.eu
+TEL;TYPE=WORK:+442079460958
+TEL;TYPE=CELL:+49305550199
+ADR;TYPE=WORK:;;10 Canal Walk\, Unit B\nBuilding \; North;London;;EC1A 1BB;United Kingdom
+BDAY:--0322
+ANNIVERSARY:20190615
+RELATED;TYPE=manager:Elena Rostova
+NOTE:Design summit notes 🎨\nFollow up on Q4 freight UI\, priority\; high 🚢
+PHOTO:data:image/png;base64,iVBORw0KGgo=
+X-MATRIX-ID:@clara:example.org
+END:VCARD

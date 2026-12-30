@@ -6,7 +6,7 @@
   <title>ContactsCraft — Local-First Contact Manager &amp; Multi-Provider Sync Hub</title>
   <meta
     name="description"
-    content="ContactsCraft is a free, open-source, local-first contact manager and multi-provider sync hub for Google Contacts, Microsoft 365, Apple iCloud, and macOS Contacts."
+    content="ContactsCraft is a free, open-source, local-first contact manager and multi-provider sync hub for Google Contacts, Microsoft 365, Apple iCloud, Yahoo, Nextcloud, CardDAV, and macOS Contacts."
   />
   <link rel="icon" type="image/svg+xml" href="assets/contactscraft.svg" />
   <link rel="icon" href="favicon.ico" sizes="any" />
@@ -56,7 +56,8 @@
         <p class="hero-subtitle">
           <strong>ContactsCraft</strong> is a free, open-source, local-first contact manager and
           multi-provider sync hub for <strong>Google Contacts</strong>,
-          <strong>Microsoft 365 / Outlook.com</strong>, <strong>Apple iCloud</strong>, and
+          <strong>Microsoft 365 / Outlook.com</strong>, <strong>Apple iCloud</strong>,
+          <strong>Yahoo</strong>, <strong>Nextcloud</strong>, <strong>CardDAV</strong>, and
           <strong>Local macOS Contacts</strong> &mdash; with no subscriptions, no cloud relays,
           and no vendor lock-in.
         </p>
@@ -162,7 +163,7 @@
           </p>
         </div>
 
-        <div class="grid grid-4">
+        <div class="grid grid-3">
           <article class="card">
             <span class="badge">Google People API</span>
             <h3>Google Contacts</h3>
@@ -182,20 +183,38 @@
           </article>
 
           <article class="card">
-            <span class="badge">CardDAV</span>
+            <span class="badge">Apple iCloud</span>
             <h3>Apple iCloud</h3>
             <p>
-              Direct CardDAV sync using an app-specific password with full support for photos,
+              Direct sync using an app-specific password with full support for photos,
               groups, and multi-account connections.
             </p>
           </article>
 
           <article class="card">
-            <span class="badge">Contacts.framework</span>
-            <h3>Local macOS Contacts</h3>
+            <span class="badge">App Password</span>
+            <h3>Yahoo</h3>
             <p>
-              Native macOS integration that targets primary iCloud or On My Mac containers while
-              skipping mirrored cloud accounts automatically.
+              Guided Yahoo email and App Password onboarding with no CardDAV jargon and automatic
+              retry resilience on transient server errors.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge">Login Flow v2</span>
+            <h3>Nextcloud</h3>
+            <p>
+              1-click browser sign-in for self-hosted Nextcloud servers, preferring writable
+              addressbooks and revoking app passwords automatically on disconnect.
+            </p>
+          </article>
+
+          <article class="card">
+            <span class="badge">CardDAV &amp; Native macOS</span>
+            <h3>Other Servers &amp; Local macOS</h3>
+            <p>
+              Presets for Fastmail, Infomaniak, Mailbox.org, Posteo, and custom CardDAV servers,
+              plus native <code>Contacts.framework</code> sync on macOS.
             </p>
           </article>
         </div>

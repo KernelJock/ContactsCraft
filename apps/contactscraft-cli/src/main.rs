@@ -44,6 +44,9 @@ enum CliBackupProvider {
     Icloud,
     Google,
     M365,
+    Yahoo,
+    Nextcloud,
+    Carddav,
     Unified,
 }
 
@@ -54,6 +57,9 @@ impl From<CliBackupProvider> for BackupProvider {
             CliBackupProvider::Icloud => Self::ICloud,
             CliBackupProvider::Google => Self::Google,
             CliBackupProvider::M365 => Self::M365,
+            CliBackupProvider::Yahoo => Self::Yahoo,
+            CliBackupProvider::Nextcloud => Self::Nextcloud,
+            CliBackupProvider::Carddav => Self::CardDav,
             CliBackupProvider::Unified => Self::Unified,
         }
     }

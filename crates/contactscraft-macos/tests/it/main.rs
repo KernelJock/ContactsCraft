@@ -217,6 +217,8 @@ async fn read_only_skip_marks_link_and_does_not_requeue() -> Result<(), Box<dyn 
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         contacts: vec![CanonicalContact {

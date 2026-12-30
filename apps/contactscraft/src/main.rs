@@ -97,6 +97,28 @@ impl DesktopShell {
                         tenant_id,
                     });
                 }
+                HostAction::StartNextcloudLogin {
+                    account_id,
+                    server_url,
+                } => {
+                    logging::log_info(&format!(
+                        "Starting Nextcloud Login Flow v2 (account_id={account_id})"
+                    ));
+                    self.app.set_oauth_in_progress(Some(account_id.clone()));
+                    self.app.notify("Waiting for Nextcloud browser sign-in...");
+                    self.bg_sync.start_nextcloud_login(account_id, server_url);
+                }
+                HostAction::RevokeNextcloudAndRemove {
+                    account_id,
+                    server_url,
+                } => {
+                    logging::log_info(&format!(
+                        "Revoking Nextcloud app password and removing account (account_id={account_id})"
+                    ));
+                    self.app.notify("Removing Nextcloud source...");
+                    self.bg_sync
+                        .revoke_nextcloud_and_remove(account_id, server_url);
+                }
                 HostAction::PickImportFile => {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("Contacts", &["vcf", "csv"])

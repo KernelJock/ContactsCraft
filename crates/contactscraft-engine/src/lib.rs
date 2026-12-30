@@ -13,7 +13,7 @@ pub use commands::{
     ConflictResolution, EngineError, ExportFormat, ExportReport, HealthReport, ImportReport,
     MAX_ACCOUNTS_PER_PROVIDER, MergeExactReport, SignatureReport,
 };
-pub use contactscraft_sync::{ProviderCredentials, SyncConflict};
+pub use contactscraft_sync::{CardDavPreset, ProviderCredentials, SyncConflict};
 pub use credentials::{
     CredentialStore, DesktopCredentialStore, FileCredentialStore, InMemoryCredentialStore,
     KeyringBackend, KeyringCache, OsKeyringCredentialStore,

@@ -527,7 +527,12 @@ fn render_sources_section(
         let count = sources.get(src).copied().unwrap_or(0);
         let is_auto_named = matches!(
             acc.name.trim(),
-            "Google Contacts" | "Microsoft 365" | "Apple iCloud"
+            "Google Contacts"
+                | "Microsoft 365"
+                | "Apple iCloud"
+                | "Yahoo Contacts"
+                | "Nextcloud"
+                | "CardDAV Server"
         ) || acc
             .account_email
             .as_deref()
@@ -538,6 +543,8 @@ fn render_sources_section(
                 name.eq_ignore_ascii_case(&format!("Google ({email})"))
                     || name.eq_ignore_ascii_case(&format!("Microsoft 365 ({email})"))
                     || name.eq_ignore_ascii_case(&format!("Apple iCloud ({email})"))
+                    || name.eq_ignore_ascii_case(&format!("Yahoo ({email})"))
+                    || name.eq_ignore_ascii_case(&format!("Nextcloud ({email})"))
             });
         let display_name = match acc.account_email.as_deref().map(str::trim) {
             Some(email) if !email.is_empty() && is_auto_named => email,

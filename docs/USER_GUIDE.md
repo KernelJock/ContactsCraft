@@ -1,18 +1,21 @@
 # ContactsCraft User Guide
 
-Welcome to **ContactsCraft** — one clean, private address book for your Apple, Google, and Microsoft contacts.
+Welcome to **ContactsCraft** — one clean, private address book for your Apple, Google, Microsoft, Yahoo, Nextcloud, and CardDAV contacts.
 
 ---
 
 ## 1. Getting Started & Connecting Accounts
 
-Open **Sync Sources** in the left sidebar and click **Add Source**:
+Open **Sync Sources** in the left sidebar and click **Add Source** (a streamlined 2-step flow: pick your provider, then connect):
 
-- **Google Contacts:** Click **Sign in with Browser** and choose your Google account. You can connect up to **5** Google accounts (each appears with its own email address).
-- **Microsoft 365 / Outlook.com:** Click **Sign in with Browser** and sign in with your Microsoft account (up to **5** accounts).
+- **Google Contacts:** Click **Sign in with Google** and choose your Google account. You can connect up to **5** Google accounts (each appears with its own email address).
+- **Microsoft 365 / Outlook.com:** Click **Sign in with Microsoft** and sign in with your Microsoft account (up to **5** accounts).
 - **Apple iCloud:** Sign in at [account.apple.com](https://account.apple.com), go to **Sign-In and Security → App-Specific Passwords**, generate a password for ContactsCraft, and enter your Apple ID + that 16-character password.
+- **Yahoo:** Generate a one-time **Yahoo App Password** in **Yahoo Account Security → Manage App Passwords**, then enter your Yahoo email and App Password.
+- **Nextcloud:** Enter your **Nextcloud Server URL** (for example `https://cloud.example.com`) and click **Sign in with Nextcloud** to authorize automatically in your browser — no manual password needed. Disconnecting the source revokes the app password on Nextcloud automatically.
+- **Other Email / Server (CardDAV):** Choose a preset (**Fastmail**, **Infomaniak (kSuite)**, **Mailbox.org**, **Posteo**) or **Custom Server**, then enter your server URL, username/email, and password or app password.
 - **Local macOS Contacts (Mac only):** Connects directly to Apple Contacts on your Mac (`iCloud` and `On My Mac`).
-  - *Note:* If you also connect Google, Microsoft 365, or Apple iCloud directly, ContactsCraft automatically skips those mirrored containers inside Local macOS Contacts on pull, push, and delete so you don't get duplicates or conflicts.
+  - *Note:* If you also connect Google, Microsoft 365, Apple iCloud, Yahoo, Nextcloud, or CardDAV directly, ContactsCraft automatically skips those mirrored containers inside Local macOS Contacts on pull, push, and delete so you don't get duplicates or conflicts.
 
 ---
 

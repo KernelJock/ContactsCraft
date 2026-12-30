@@ -25,11 +25,17 @@
 - **Backup & Audit Hub:** Per-source + Unified content-deduplicated `.vcf` snapshots with Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly), grouped collapsible Activity Log with per-account breakdowns and redacted field diffs, and Dry-Run Preview with mass-deletion guards (`> 25`).
 - **Desktop UX:** Re-orderable columns, inline cell editing across text fields, resizable contact inspector with sticky Save bar, Smart Fill signature parser (including menu bar Quick Add), and dedicated `Hygiene Fixes` navigation.
 
-### v0.3 — Desktop Polish, Mass-Deletion Guard UX, Website (`contactscraft.app`) & Local QA Tooling (Current)
+### v0.3 — Desktop Polish, Mass-Deletion Guard UX, Website (`contactscraft.app`) & Local QA Tooling
 - **Public Website & Release Distribution:** Launched [contactscraft.app](https://contactscraft.app) on custom domain HTTPS with updated Light-mode product screenshots and GitHub Sponsors integration.
 - **Typography, Layout & Copy Polish:** Native medium-weight typography, refined radii/spacing, simplified non-technical provider onboarding copy, dedicated **♥ Sponsor** tab in Help, and **Check for Updates** in Help → About.
 - **Activity Log & Mass-Deletion Guard UX:** Full-row expandable Activity Log with **Expand/Collapse All**, **Changes only** filter, local timestamps, and pill diffs; auto-opened Mass-Deletion Guard sync review modal and multi-account bulk-delete impact warnings.
 - **Local Dev & QA Suite:** One-command synthetic demo launcher (`dev/run-demo.sh`), local Radicale CardDAV dev server + 7-stage live sync smoke test (`dev/carddav/`), and automated 16-screen Light/Dark UI snapshot runner (`dev/take-snapshots.sh`).
+
+### v0.4 — Generic CardDAV Engine, Yahoo, Nextcloud Login Flow v2 & Desktop UX Polish (Current)
+- **vCard & CardDAV Golden-File Suite:** Synthetic integration fixtures for CJK/RTL names, multi-line addresses, Apple `X-ABLabel` groupings, ZWJ emoji notes, unrecognized `X-*` round-tripping, RFC 6578 `sync-collection`, and 224 KB iCloud photo ceilings.
+- **Generic RFC 6352 CardDAV Engine:** `GenericCardDavConnector` with `CardDavPreset`, `/.well-known/carddav` discovery, `current-user-privilege-set` read-only detection, `VCardGroup` / `Categories` / `None` group modes, original UID preservation, and `If-Match` conflict safety.
+- **First-Class Yahoo & Nextcloud Providers:** Dedicated purple **`Y!`** Yahoo card (zero CardDAV jargon, App Password flow, transient `5xx` retries) and blue three-ring **Nextcloud** card (1-click Login Flow v2 browser authorization, writable addressbook preference, app-password revocation on disconnect), plus repeatable `dev/nextcloud/` Docker environment.
+- **Streamlined UI Polish:** 2-step **Add Sync Source** modal, compact hover icon actions without email/phone clipping, consistent phone display formatting, native macOS `⌘K` shortcut hint, left-aligned modal headers, brighter A–Z rail/status bar typography, and initials-only demo avatars.
 
 ---
 
@@ -85,26 +91,21 @@
 
 ---
 
-## Milestone 3: Generic CardDAV Engine, Golden-File Suite & Nextcloud *(Next)*
+## Milestone 3: Generic CardDAV Engine, Golden-File Suite & Nextcloud *(Completed)*
 
 *Unlock the broader privacy and self-hosted ecosystem with one reusable RFC 6352 engine backed by automated protocol fixtures (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design).*
 
 1. **vCard 3.0/4.0 & Provider Golden-File Test Suite (Build First)**
-   - Add automated integration fixtures covering CJK/RTL names, multi-line international addresses, E.164 phones, emojis in notes, Apple `X-ABLabel` groupings, unrecognized `X-*` preservation, and 224 KB iCloud photo limits.
+   - [x] Add automated integration fixtures covering CJK/RTL names, multi-line international addresses, E.164 phones, emojis in notes, Apple `X-ABLabel` groupings, unrecognized `X-*` preservation, and 224 KB iCloud photo limits.
 2. **Generic CardDAV Engine (RFC 6352) + Provider Presets**
-   - Refactor the Apple iCloud connector in `contactscraft-sync` into a shared RFC 6352 engine featuring:
-     - `CardDavPreset` registry and dual `GroupMode` support (`VCardGroup` for Apple, `Categories` for SabreDAV/Nextcloud/EU providers, `None` for Yahoo).
-     - Discovery cascade (`/.well-known/carddav` → `current-user-principal` → `addressbook-home-set`) and `current-user-privilege-set` automatic read-only (**Pull-Only**) collection detection.
-     - RFC 6578 `REPORT sync-collection` delta sync with automatic `PROPFIND` + ETag fallback on unsupported servers or expired tokens (`403`/`412`).
-     - Lossless `X-*` vCard round-tripping, original UID preservation on `source_links`, and `If-Match: "<etag>"` conflict safety.
-     - Yahoo-specific hardening (malformed `.well-known/carddav` redirect guard on `carddav.address.yahoo.com`, `GroupMode::None` default, exponential backoff on transient `5xx`).
-   - Ship the unified **Flow C — Preset-Driven CardDAV Modal** in `Sync Sources → + Add Source` for **Apple iCloud**, **Yahoo**, **Infomaniak (kSuite)**, **Fastmail**, **Mailbox.org**, **Posteo**, and **Custom CardDAV** (Radicale, Baïkal, SOGo, Synology, ownCloud).
+   - [x] Refactor the Apple iCloud connector in `contactscraft-sync` into a shared RFC 6352 engine (`GenericCardDavConnector`) with `CardDavPreset` registry, dual `GroupMode` support (`VCardGroup`, `Categories`, `None`), `/.well-known/carddav` discovery + `current-user-privilege-set` read-only detection, RFC 6578 `sync-collection` delta fallback, original UID preservation, `If-Match` conflict safety, and Yahoo hardening (skip `.well-known/carddav`, `GroupMode::None`, transient `5xx` exponential backoff).
+   - [x] Ship the unified **Yahoo** card (purple `Y!` icon, zero CardDAV jargon) and **Other Email / Server** preset-driven modal (`Fastmail`, `Infomaniak (kSuite)`, `Mailbox.org`, `Posteo`, `Custom Server`) in `Sync Sources → + Add Source`.
 3. **Flow B — Nextcloud Login Flow v2 (Sovereign 1-Click Onboarding)**
-   - User enters only their Nextcloud base URL; backend calls `POST /index.php/login/v2`, opens the system browser, polls `/index.php/login/v2/poll` (up to 20 minutes), runs discovery, auto-flags non-writable collections (e.g., Nextcloud 27+ System Address Book) as **Pull-Only**, and revokes credentials via `DELETE /ocs/v2.php/core/apppassword` on disconnect.
+   - [x] User enters only their Nextcloud base URL; backend calls `POST /index.php/login/v2`, opens the system browser, polls `/index.php/login/v2/poll` (up to 20 minutes), runs discovery preferring writable addressbooks over read-only system collections, and revokes credentials via `DELETE /ocs/v2.php/core/apppassword` on disconnect.
 
 ---
 
-## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion
+## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion *(Next)*
 
 *Guardrail: Store all enriched values in a separate `enrichment_suggestions` SQLite table (`id`, `contact_id`, `field`, `suggested_value`, `source`, `confidence`, `fetched_at`, `status`) and render as inline ghost chips—never mutate synced fields without user approval.*
 

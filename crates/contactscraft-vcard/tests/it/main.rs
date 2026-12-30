@@ -476,3 +476,169 @@ fn extended_schema_vcard_round_trip_ics_and_printable_exports()
     assert!(labels_html.contains("San Francisco, CA 94105"));
     Ok(())
 }
+
+fn assert_vcard_lines_folded_and_round_tripped(
+    contacts: &[ParsedContact],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for ver in [VcardVersion::V3_0, VcardVersion::V4_0] {
+        for original in contacts {
+            let serialized = serialize_contact_vcard(original, ver);
+            for physical in serialized.split("\r\n") {
+                assert!(
+                    physical.len() <= 75,
+                    "physical line exceeded 75 bytes ({}): {physical}",
+                    physical.len()
+                );
+            }
+            let reparsed = parse_vcards(&serialized)?;
+            assert_eq!(reparsed.len(), 1);
+            let back = &reparsed[0];
+            assert_eq!(back.first_name, original.first_name);
+            assert_eq!(back.last_name, original.last_name);
+            assert_eq!(back.phones[0].number, original.phones[0].number);
+            assert_eq!(back.addresses[0].street, original.addresses[0].street);
+            assert_eq!(back.notes, original.notes);
+            assert_eq!(back.extra_vcard_lines, original.extra_vcard_lines);
+        }
+    }
+    Ok(())
+}
+
+fn assert_cjk_ablabel_contact(taro: &ParsedContact) {
+    assert_eq!(taro.last_name, "田中");
+    assert_eq!(taro.first_name, "太郎");
+    assert_eq!(taro.phonetic_last_name.as_deref(), Some("タナカ"));
+    assert_eq!(taro.phonetic_first_name.as_deref(), Some("タロウ"));
+    assert_eq!(taro.emails[0].label, "Work");
+    assert_eq!(taro.phones[0].number, "+81355550199");
+    assert_eq!(taro.phones[0].label, "Direct Line");
+    assert_eq!(taro.addresses[0].label, "Tokyo Office");
+    assert!(
+        taro.addresses[0]
+            .street
+            .as_deref()
+            .is_some_and(|s| s.contains('\n') && s.contains("渋谷区桜丘町1-2"))
+    );
+    assert_eq!(taro.urls[0].label, "HomePage");
+    assert_eq!(taro.relations[0].relation, "Spouse");
+    assert!(
+        taro.notes
+            .as_deref()
+            .is_some_and(|n| n.contains("🚀") && n.contains("👨\u{200d}👩\u{200d}👧\u{200d}👦"))
+    );
+    assert!(
+        taro.notes
+            .as_deref()
+            .is_some_and(|n| n.contains('\n') && n.contains(',') && n.contains(';'))
+    );
+    assert!(
+        taro.extra_vcard_lines
+            .iter()
+            .any(|l| l.starts_with("X-SOCIALPROFILE;"))
+    );
+    assert!(
+        taro.extra_vcard_lines
+            .iter()
+            .any(|l| l == "X-SIGNAL-UUID:11111111-aaaa-4bbb-8ccc-222222222222")
+    );
+    assert!(
+        taro.extra_vcard_lines
+            .iter()
+            .any(|l| l == "X-CUSTOM-SYNC-META:synthetic-v1")
+    );
+}
+
+#[test]
+fn golden_vcard_v3_international_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = fs::read_to_string(fixture_path("golden_vcard_v3_international.vcf"))?;
+    let contacts = parse_vcards(&raw)?;
+    assert_eq!(contacts.len(), 3);
+
+    assert_cjk_ablabel_contact(&contacts[0]);
+
+    let ahmed = &contacts[1];
+    assert_eq!(ahmed.first_name, "أحمد");
+    assert_eq!(ahmed.last_name, "المنصور");
+    assert_eq!(ahmed.phones[0].number, "+971505550142");
+    assert!(
+        ahmed.addresses[0]
+            .street
+            .as_deref()
+            .is_some_and(|s| s.contains('\n'))
+    );
+
+    let noa = &contacts[2];
+    assert_eq!(noa.first_name, "נועה");
+    assert_eq!(noa.last_name, "כהן");
+    assert_eq!(noa.phones[0].number, "+972505550188");
+    assert!(
+        noa.extra_vcard_lines
+            .iter()
+            .any(|l| l == "X-DEPT-CODE:IL-042")
+    );
+
+    assert_vcard_lines_folded_and_round_tripped(&contacts)
+}
+
+#[test]
+fn golden_vcard_v4_extended_and_sync_collection() -> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_vcard::parse_carddav_multistatus_full;
+
+    let raw = fs::read_to_string(fixture_path("golden_vcard_v4_extended.vcf"))?;
+    let contacts = parse_vcards(&raw)?;
+    assert_eq!(contacts.len(), 1);
+    let clara = &contacts[0];
+    assert_eq!(clara.birthday.as_deref(), Some("--03-22"));
+    assert_eq!(clara.anniversary.as_deref(), Some("2019-06-15"));
+    assert_eq!(clara.relations[0].name, "Elena Rostova");
+    assert_eq!(clara.phones.len(), 2);
+    assert!(
+        clara.addresses[0]
+            .street
+            .as_deref()
+            .is_some_and(|s| s.contains('\n') && s.contains(',') && s.contains(';'))
+    );
+    assert!(clara.notes.as_deref().is_some_and(|n| n.contains("🎨")));
+    assert!(
+        clara
+            .extra_vcard_lines
+            .iter()
+            .any(|l| l == "X-MATRIX-ID:@clara:example.org")
+    );
+
+    for ver in [VcardVersion::V4_0, VcardVersion::V3_0] {
+        let serialized = serialize_contact_vcard(clara, ver);
+        for physical in serialized.split("\r\n") {
+            assert!(
+                physical.len() <= 75,
+                "physical line exceeded 75 bytes ({}): {physical}",
+                physical.len()
+            );
+        }
+        let back = &parse_vcards(&serialized)?[0];
+        assert_eq!(back.birthday, clara.birthday);
+        assert_eq!(back.anniversary, clara.anniversary);
+        assert_eq!(back.addresses[0].street, clara.addresses[0].street);
+        assert_eq!(back.notes, clara.notes);
+        assert_eq!(back.extra_vcard_lines, clara.extra_vcard_lines);
+    }
+
+    let xml = fs::read(fixture_path("golden_carddav_sync_collection.xml"))?;
+    let ms = parse_carddav_multistatus_full(&xml)?;
+    assert_eq!(ms.sync_token.as_deref(), Some("http://sabre.io/ns/sync/42"));
+    assert_eq!(ms.deleted_hrefs.len(), 1);
+    assert!(ms.deleted_hrefs[0].ends_with("nc-deleted-2.vcf"));
+    assert_eq!(ms.resources.len(), 1);
+    assert_eq!(ms.resources[0].etag.as_deref(), Some("etag-nc-7"));
+    let vcf = ms.resources[0]
+        .address_data
+        .as_deref()
+        .ok_or("missing embedded address-data")?;
+    let nc_contacts = parse_vcards(vcf)?;
+    assert_eq!(nc_contacts.len(), 1);
+    assert_eq!(
+        nc_contacts[0].groups,
+        vec!["Leadership".to_owned(), "Investors".to_owned()]
+    );
+    Ok(())
+}

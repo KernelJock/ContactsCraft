@@ -103,6 +103,8 @@ fn open_carddav_engine(
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: Some("demo".to_owned()),
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;

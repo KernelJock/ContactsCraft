@@ -1,15 +1,18 @@
 //! Async sync connectors (Google People API, Apple iCloud CardDAV, Microsoft 365 Graph API),
 //! OAuth2 PKCE loopback flow, photo preparation, and 3-way baseline `HubSyncEngine`.
 
+pub mod carddav;
 pub mod google;
 pub mod hub;
 pub mod icloud;
 pub mod log;
 pub mod m365;
+pub mod nextcloud;
 pub mod oauth;
 pub mod photo;
 pub mod types;
 
+pub use carddav::{CardDavGroupMode, CardDavPreset, GenericCardDavConnector};
 pub use google::{
     GOOGLE_BATCH_CREATE_CHUNK_SIZE, GOOGLE_BATCH_DELETE_CHUNK_SIZE, GOOGLE_BATCH_GET_CHUNK_SIZE,
     GOOGLE_BATCH_UPDATE_CHUNK_SIZE, GOOGLE_PEOPLE_API_BASE, GOOGLE_PERSON_FIELDS, GoogleConnector,
@@ -23,6 +26,10 @@ pub use log::{SyncLogFn, set_sync_logger};
 pub use m365::{
     GRAPH_API_BASE, M365Connector, canonical_to_graph_payload, find_existing_m365_match,
     graph_json_to_record,
+};
+pub use nextcloud::{
+    NextcloudLoginCredentials, NextcloudLoginInit, normalize_nextcloud_server_url,
+    poll_nextcloud_login_flow, revoke_nextcloud_app_password, start_nextcloud_login_flow,
 };
 pub use oauth::{
     LoopbackOAuthListener, PkcePair, TokenExchangeParams, build_google_auth_url,

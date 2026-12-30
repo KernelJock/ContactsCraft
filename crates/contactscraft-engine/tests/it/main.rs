@@ -133,6 +133,8 @@ fn sqlite_round_trip_trash_hygiene_and_account_cap() -> Result<(), Box<dyn std::
                     account_profile: contactscraft_core::AccountProfile::All,
                     scoped_groups: Vec::new(),
                     account_email: None,
+                    server_url: None,
+                    carddav_preset: None,
                     last_error: None,
                 },
             })?;
@@ -149,6 +151,8 @@ fn sqlite_round_trip_trash_hygiene_and_account_cap() -> Result<(), Box<dyn std::
                     account_profile: contactscraft_core::AccountProfile::All,
                     scoped_groups: Vec::new(),
                     account_email: None,
+                    server_url: None,
+                    carddav_preset: None,
                     last_error: None,
                 },
             }),
@@ -260,6 +264,8 @@ fn save_account_credentials_and_status_are_redacted() -> Result<(), Box<dyn std:
             account_profile: contactscraft_core::AccountProfile::Personal,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;
@@ -464,6 +470,8 @@ fn engine_rejects_duplicate_account_syncs_groups_and_bumps_hygiene_timestamp()
         account_profile: contactscraft_core::AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     engine.dispatch(Command::AddAccount {
@@ -663,6 +671,8 @@ fn rejects_duplicate_account_connections() -> Result<(), Box<dyn std::error::Err
         account_profile: contactscraft_core::AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
 
@@ -1084,6 +1094,8 @@ async fn initial_sync_from_empty_hub_creates_automatic_backup_and_friendly_cred_
             account_profile: contactscraft_core::AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;
@@ -1098,6 +1110,8 @@ async fn initial_sync_from_empty_hub_creates_automatic_backup_and_friendly_cred_
             account_profile: contactscraft_core::AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;

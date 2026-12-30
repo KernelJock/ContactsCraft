@@ -17,6 +17,17 @@ pub fn provider_kind_from_key(key: &str) -> ProviderKind {
         ProviderKind::ICloud
     } else if lower.contains("m365") || lower.contains("microsoft") || lower.contains("outlook") {
         ProviderKind::M365
+    } else if lower.contains("yahoo") {
+        ProviderKind::Yahoo
+    } else if lower.contains("nextcloud") {
+        ProviderKind::Nextcloud
+    } else if lower.contains("carddav")
+        || lower.contains("fastmail")
+        || lower.contains("infomaniak")
+        || lower.contains("mailbox")
+        || lower.contains("posteo")
+    {
+        ProviderKind::CardDav
     } else if lower.contains("macos") {
         ProviderKind::MacOs
     } else {
@@ -35,6 +46,9 @@ pub fn paint_backup_provider_icon(
         BackupProvider::Google => ProviderKind::Google,
         BackupProvider::ICloud => ProviderKind::ICloud,
         BackupProvider::M365 => ProviderKind::M365,
+        BackupProvider::Yahoo => ProviderKind::Yahoo,
+        BackupProvider::Nextcloud => ProviderKind::Nextcloud,
+        BackupProvider::CardDav => ProviderKind::CardDav,
         BackupProvider::MacOs => ProviderKind::MacOs,
         BackupProvider::Unified => ProviderKind::Local,
     };
@@ -218,6 +232,92 @@ pub fn paint_provider_icon_in_rect(
                     color,
                 );
             }
+        }
+        ProviderKind::Yahoo => {
+            // Yahoo purple rounded square with crisp white "Y!" mark.
+            let bg_rect = rect.shrink(s * 0.08);
+            p.rect_filled(
+                bg_rect,
+                CornerRadius::same((s * 0.22).max(3.0) as u8),
+                Color32::from_rgb(96, 1, 210),
+            );
+            let sw = (s * 0.11).max(1.5);
+            let stroke = Stroke::new(sw, Color32::WHITE);
+            let top_y = rect.top() + s * 0.28;
+            let mid_y = rect.top() + s * 0.54;
+            let bot_y = rect.bottom() - s * 0.24;
+            let y_cx = rect.left() + s * 0.41;
+            p.line_segment(
+                [pos2(rect.left() + s * 0.24, top_y), pos2(y_cx, mid_y)],
+                stroke,
+            );
+            p.line_segment(
+                [pos2(rect.left() + s * 0.58, top_y), pos2(y_cx, mid_y)],
+                stroke,
+            );
+            p.line_segment([pos2(y_cx, mid_y), pos2(y_cx, bot_y)], stroke);
+            let bang_x = rect.left() + s * 0.72;
+            p.line_segment(
+                [
+                    pos2(bang_x, top_y + s * 0.02),
+                    pos2(bang_x, rect.top() + s * 0.58),
+                ],
+                stroke,
+            );
+            p.circle_filled(
+                pos2(bang_x, bot_y - s * 0.02),
+                (s * 0.065).max(1.0),
+                Color32::WHITE,
+            );
+        }
+        ProviderKind::Nextcloud => {
+            // Nextcloud blue rounded square with crisp white interlocking three-ring mark.
+            let bg_rect = rect.shrink(s * 0.08);
+            p.rect_filled(
+                bg_rect,
+                CornerRadius::same((s * 0.22).max(3.0) as u8),
+                Color32::from_rgb(0, 130, 201),
+            );
+            let sw = (s * 0.085).max(1.2);
+            let stroke = Stroke::new(sw, Color32::WHITE);
+            let cy = rect.center().y;
+            p.circle_stroke(pos2(rect.center().x, cy), s * 0.16, stroke);
+            p.circle_stroke(pos2(rect.center().x - s * 0.22, cy), s * 0.095, stroke);
+            p.circle_stroke(pos2(rect.center().x + s * 0.22, cy), s * 0.095, stroke);
+        }
+        ProviderKind::CardDav => {
+            // Teal rounded address-server emblem.
+            let bg_rect = rect.shrink(s * 0.08);
+            let fill = if palette.is_dark {
+                Color32::from_rgb(20, 184, 166)
+            } else {
+                Color32::from_rgb(13, 148, 136)
+            };
+            p.rect_filled(bg_rect, CornerRadius::same((s * 0.22).max(3.0) as u8), fill);
+            let sw = (s * 0.085).max(1.2);
+            let stroke = Stroke::new(sw, Color32::WHITE);
+            let left = rect.left() + s * 0.24;
+            let right = rect.right() - s * 0.24;
+            let r1 = Rect::from_min_max(
+                pos2(left, rect.top() + s * 0.26),
+                pos2(right, rect.top() + s * 0.45),
+            );
+            let r2 = Rect::from_min_max(
+                pos2(left, rect.top() + s * 0.55),
+                pos2(right, rect.top() + s * 0.74),
+            );
+            p.rect_stroke(r1, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            p.rect_stroke(r2, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            p.circle_filled(
+                pos2(right - s * 0.10, r1.center().y),
+                (s * 0.045).max(1.0),
+                Color32::WHITE,
+            );
+            p.circle_filled(
+                pos2(right - s * 0.10, r2.center().y),
+                (s * 0.045).max(1.0),
+                Color32::WHITE,
+            );
         }
         ProviderKind::Local => {
             // Layered unified hub stack icon.

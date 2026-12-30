@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+  <d:response>
+    <d:href>/remote.php/dav/addressbooks/users/demo/contacts/nc-contact-1.vcf</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getetag>W/"etag-nc-7"</d:getetag>
+        <card:address-data><![CDATA[BEGIN:VCARD
+VERSION:3.0
+UID:eeeeeeee-5555-4555-8555-555555555555
+N:Kowalski;Hannah;;;
+FN:Hannah Kowalski
+ORG:Redwood Capital
+EMAIL;TYPE=WORK:hannah@example.org
+TEL;TYPE=CELL:+16505550191
+CATEGORIES:Leadership,Investors
+END:VCARD
+]]></card:address-data>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/remote.php/dav/addressbooks/users/demo/contacts/nc-deleted-2.vcf</d:href>
+    <d:status>HTTP/1.1 404 Not Found</d:status>
+  </d:response>
+  <d:sync-token>http://sabre.io/ns/sync/42</d:sync-token>
+</d:multistatus>

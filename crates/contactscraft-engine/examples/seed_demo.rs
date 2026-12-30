@@ -471,6 +471,8 @@ fn configure_carddav_account(engine: &mut Engine) -> Result<(), Box<dyn Error>> 
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: Some("demo".to_owned()),
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;

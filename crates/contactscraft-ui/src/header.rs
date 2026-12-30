@@ -41,13 +41,13 @@ pub fn render_header_bar(
             let has_dups = !state.duplicates.is_empty();
             let has_pending = state.dry_run.total > 0 && !state.sync_running;
             let compact_threshold = match (has_dups, has_pending) {
-                (true, true) => 940.0,
-                (true, false) | (false, true) => 840.0,
-                (false, false) => 760.0,
+                (true, true) => 1000.0,
+                (true, false) | (false, true) => 900.0,
+                (false, false) => 820.0,
             };
             let compact_header = avail_w < compact_threshold;
             let right_est =
-                380.0 + if has_dups { 108.0 } else { 0.0 } + if has_pending { 116.0 } else { 0.0 };
+                456.0 + if has_dups { 108.0 } else { 0.0 } + if has_pending { 116.0 } else { 0.0 };
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().button_padding.x = 10.0;
             ui.horizontal(|ui| {

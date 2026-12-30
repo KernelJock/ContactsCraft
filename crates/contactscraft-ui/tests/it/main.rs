@@ -81,6 +81,8 @@ fn seeded_app() -> Result<ContactsCraftApp, Box<dyn std::error::Error>> {
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;
@@ -181,13 +183,18 @@ fn headless_egui_renders_all_views_and_modals() -> Result<(), Box<dyn std::error
 
     // Exercise AddAccount modal across iCloud App-Password and Local macOS Contacts providers.
     app.open_modal(ActiveModal::AddAccount);
+    render_once(&ctx, &mut app);
     for provider in [
         ProviderKind::Google,
         ProviderKind::ICloud,
         ProviderKind::M365,
+        ProviderKind::Yahoo,
+        ProviderKind::Nextcloud,
+        ProviderKind::CardDav,
         ProviderKind::MacOs,
     ] {
-        app.ui_state_mut().account_draft.provider = provider;
+        app.ui_state_mut().account_draft.set_provider(provider);
+        app.ui_state_mut().account_draft.step = 1;
         render_once(&ctx, &mut app);
     }
     app.open_modal(ActiveModal::None);
@@ -684,6 +691,8 @@ fn inspector_never_overflows_or_shifts_with_long_fields_and_account_names()
             account_profile: AccountProfile::Work,
             scoped_groups: Vec::new(),
             account_email: Some("very.long.corporate.address@example.org".to_owned()),
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;
@@ -778,6 +787,8 @@ fn sources_column_filter_by_account_and_edit_credentials_prefills_m365_client_id
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: Some("a@example.org".to_owned()),
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;
@@ -792,6 +803,8 @@ fn sources_column_filter_by_account_and_edit_credentials_prefills_m365_client_id
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         },
     })?;
@@ -857,6 +870,8 @@ fn short_source_badge_label_and_inspector_width_prefs() -> Result<(), Box<dyn st
         account_profile: contactscraft_core::AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: Some("theron.dekok@gmail.com".to_owned()),
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     let g2 = contactscraft_core::AccountConfig {
@@ -869,6 +884,8 @@ fn short_source_badge_label_and_inspector_width_prefs() -> Result<(), Box<dyn st
         account_profile: contactscraft_core::AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     let mac = contactscraft_core::AccountConfig {
@@ -881,6 +898,8 @@ fn short_source_badge_label_and_inspector_width_prefs() -> Result<(), Box<dyn st
         account_profile: contactscraft_core::AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     assert_eq!(

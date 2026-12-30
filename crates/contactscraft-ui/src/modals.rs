@@ -599,6 +599,17 @@ fn provider_kind_from_key(src: &str) -> ProviderKind {
         ProviderKind::ICloud
     } else if lower.contains("m365") || lower.contains("microsoft") {
         ProviderKind::M365
+    } else if lower.contains("yahoo") {
+        ProviderKind::Yahoo
+    } else if lower.contains("nextcloud") {
+        ProviderKind::Nextcloud
+    } else if lower.contains("carddav")
+        || lower.contains("fastmail")
+        || lower.contains("infomaniak")
+        || lower.contains("mailbox")
+        || lower.contains("posteo")
+    {
+        ProviderKind::CardDav
     } else if lower.contains("macos") {
         ProviderKind::MacOs
     } else {
@@ -2215,6 +2226,161 @@ fn render_command_palette(
     }
 }
 
+fn render_yahoo_auth_fields(
+    ui: &mut Ui,
+    draft: &mut crate::state::AccountDraft,
+    palette: &ThemePalette,
+) {
+    ui.label(
+        RichText::new(
+            "Sign in with your Yahoo email and a one-time Yahoo App Password \
+             (generated in Yahoo Account Security → Manage App Passwords).",
+        )
+        .small()
+        .color(palette.text_muted),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Yahoo Email")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.apple_id)
+            .hint_text("you@yahoo.com")
+            .desired_width(f32::INFINITY),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Yahoo App Password")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.app_password)
+            .hint_text("xxxx xxxx xxxx xxxx")
+            .password(true)
+            .desired_width(f32::INFINITY),
+    );
+}
+
+fn render_nextcloud_auth_fields(
+    ui: &mut Ui,
+    draft: &mut crate::state::AccountDraft,
+    palette: &ThemePalette,
+) {
+    ui.label(
+        RichText::new("Nextcloud Server URL")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.carddav_server_url)
+            .hint_text("https://cloud.example.com")
+            .desired_width(f32::INFINITY),
+    );
+    if !draft.show_advanced {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Click Sign in with Nextcloud to authorize in your browser — no manual password needed.",
+            )
+            .small()
+            .color(palette.text_muted),
+        );
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Username / Email")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.apple_id)
+            .hint_text("you@example.com")
+            .desired_width(f32::INFINITY),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("App Password")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.app_password)
+            .hint_text("Optional manual app password")
+            .password(true)
+            .desired_width(f32::INFINITY),
+    );
+}
+
+fn render_carddav_auth_fields(
+    ui: &mut Ui,
+    draft: &mut crate::state::AccountDraft,
+    palette: &ThemePalette,
+) {
+    let presets = contactscraft_engine::CardDavPreset::generic_presets();
+    let current = contactscraft_engine::CardDavPreset::from_slug(Some(&draft.carddav_preset));
+    ui.label(
+        RichText::new("Choose your email provider or enter a custom CardDAV server URL.")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+        for preset in presets {
+            let selected = current == preset;
+            if ui
+                .selectable_label(selected, preset.display_name())
+                .clicked()
+            {
+                draft.carddav_preset = preset.slug().to_owned();
+                if !preset.default_base_url().is_empty() {
+                    draft.carddav_server_url = preset.default_base_url().to_owned();
+                } else {
+                    draft.carddav_server_url.clear();
+                }
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Server URL")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.carddav_server_url)
+            .hint_text("https://contacts.example.com")
+            .desired_width(f32::INFINITY),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Username / Email")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.apple_id)
+            .hint_text("you@example.com")
+            .desired_width(f32::INFINITY),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Password / App Password")
+            .small()
+            .color(palette.text_muted),
+    );
+    ui.add(
+        TextEdit::singleline(&mut draft.app_password)
+            .hint_text("App password or server password")
+            .password(true)
+            .desired_width(f32::INFINITY),
+    );
+}
+
 fn render_icloud_auth_fields(
     ui: &mut Ui,
     draft: &mut crate::state::AccountDraft,
@@ -2452,7 +2618,12 @@ fn render_advanced_account_section(
                 ui.add_space(6.0);
                 render_oauth_cred_fields(ui, draft, true, palette);
             }
-            ProviderKind::ICloud | ProviderKind::MacOs | ProviderKind::Local => {}
+            ProviderKind::ICloud
+            | ProviderKind::Yahoo
+            | ProviderKind::Nextcloud
+            | ProviderKind::CardDav
+            | ProviderKind::MacOs
+            | ProviderKind::Local => {}
         }
     });
 }
@@ -2467,10 +2638,31 @@ fn make_account_config(id: String, draft: &crate::state::AccountDraft) -> Accoun
         auto_sync_minutes: draft.auto_sync_minutes,
         account_profile: draft.account_profile,
         scoped_groups: Vec::new(),
-        account_email: (draft.provider == ProviderKind::ICloud)
-            .then(|| draft.apple_id.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
+        account_email: matches!(
+            draft.provider,
+            ProviderKind::ICloud
+                | ProviderKind::Yahoo
+                | ProviderKind::Nextcloud
+                | ProviderKind::CardDav
+        )
+        .then(|| draft.apple_id.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned),
+        server_url: matches!(
+            draft.provider,
+            ProviderKind::Nextcloud | ProviderKind::CardDav
+        )
+        .then(|| draft.carddav_server_url.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned),
+        carddav_preset: if draft.provider == ProviderKind::Nextcloud {
+            Some("nextcloud".to_owned())
+        } else {
+            matches!(draft.provider, ProviderKind::CardDav)
+                .then(|| draft.carddav_preset.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        },
         last_error: None,
     }
 }
@@ -2481,7 +2673,10 @@ fn push_manual_credentials(
     out: &mut ModalOutput,
 ) {
     match draft.provider {
-        ProviderKind::ICloud => {
+        ProviderKind::ICloud
+        | ProviderKind::Yahoo
+        | ProviderKind::Nextcloud
+        | ProviderKind::CardDav => {
             if !draft.apple_id.trim().is_empty() && !draft.app_password.trim().is_empty() {
                 out.commands.push(Command::SaveAccountCredentials {
                     account_id: account_id.to_owned(),
@@ -2563,6 +2758,20 @@ fn render_provider_cards(
         ),
         (
             1usize,
+            ProviderKind::Yahoo,
+            catalog.tr("Yahoo"),
+            "Yahoo Mail & Contacts",
+            "App Password",
+        ),
+        (
+            0usize,
+            ProviderKind::Nextcloud,
+            catalog.tr("Nextcloud"),
+            "Self-hosted Nextcloud Contacts",
+            "1-Click",
+        ),
+        (
+            1usize,
             ProviderKind::MacOs,
             catalog.tr("Local macOS Contacts"),
             "This Mac's Contacts app",
@@ -2575,17 +2784,8 @@ fn render_provider_cards(
     ];
     ui.columns(2, |cols| {
         for (col_idx, kind, title, hint, tag) in choices {
-            let selected = state.account_draft.provider == kind;
-            let fill = if selected {
-                palette.accent_soft
-            } else {
-                palette.panel
-            };
-            let stroke = if selected {
-                egui::Stroke::new(1.5, palette.accent)
-            } else {
-                egui::Stroke::new(1.0, palette.border)
-            };
+            let fill = palette.panel;
+            let stroke = egui::Stroke::new(1.0, palette.border);
             let resp = egui::Frame::NONE
                 .fill(fill)
                 .stroke(stroke)
@@ -2604,16 +2804,8 @@ fn render_provider_cards(
                                         pill_badge(
                                             ui,
                                             tag,
-                                            if selected {
-                                                palette.accent_text
-                                            } else {
-                                                palette.text_muted
-                                            },
-                                            if selected {
-                                                palette.raised
-                                            } else {
-                                                palette.control
-                                            },
+                                            palette.text_muted,
+                                            palette.control,
                                             palette.border,
                                         );
                                         ui.with_layout(
@@ -2643,15 +2835,73 @@ fn render_provider_cards(
                 })
                 .response;
             let card_resp = resp.interact(egui::Sense::click());
-            card_resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
-            });
+            if card_resp.hovered() {
+                cols[col_idx].painter().rect_stroke(
+                    resp.rect,
+                    egui::CornerRadius::same(10),
+                    egui::Stroke::new(1.2, palette.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            card_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
             if card_resp.clicked() {
                 state.account_draft.set_provider(kind);
+                state.account_draft.step = 1;
             }
             cols[col_idx].add_space(6.0);
         }
     });
+    // Full-width secondary option for generic CardDAV servers.
+    let other_resp = egui::Frame::NONE
+        .fill(palette.panel)
+        .stroke(egui::Stroke::new(1.0, palette.border))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(11, 9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                paint_provider_icon(ui, ProviderKind::CardDav, 24.0, palette);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(catalog.tr("Other Email / Server"))
+                            .font(semibold_font(12.5))
+                            .color(palette.text),
+                    );
+                    ui.label(
+                        RichText::new("Fastmail, Infomaniak, Mailbox.org, Posteo, Custom")
+                            .small()
+                            .color(palette.text_muted),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pill_badge(
+                        ui,
+                        "CardDAV",
+                        palette.text_muted,
+                        palette.control,
+                        palette.border,
+                    );
+                });
+            });
+        })
+        .response;
+    let other_click = other_resp.interact(egui::Sense::click());
+    if other_click.hovered() {
+        ui.painter().rect_stroke(
+            other_resp.rect,
+            egui::CornerRadius::same(10),
+            egui::Stroke::new(1.2, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    other_click.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Other Email / Server")
+    });
+    if other_click.clicked() {
+        state.account_draft.set_provider(ProviderKind::CardDav);
+        state.account_draft.step = 1;
+    }
 }
 
 fn render_add_account_modal(
@@ -2662,51 +2912,130 @@ fn render_add_account_modal(
     out: &mut ModalOutput,
 ) {
     let mut open = true;
-    let max_body_h = (ctx.content_rect().height() - 165.0).clamp(240.0, 480.0);
-    modal_window("Add Sync Source", 580.0).show(ctx, |ui| {
-        render_modal_header(ui, "Add Sync Source", &mut open, palette);
-        ScrollArea::vertical()
-            .max_height(max_body_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                render_provider_cards(ui, state, catalog, palette);
-                ui.add_space(6.0);
-                subtle_card_frame(palette).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    match state.account_draft.provider {
-                        ProviderKind::ICloud => {
-                            render_icloud_auth_fields(ui, &mut state.account_draft, palette);
-                        }
-                        ProviderKind::Google => {
-                            render_oauth_summary(ui, state, false, palette, out);
-                        }
-                        ProviderKind::M365 => {
-                            render_oauth_summary(ui, state, true, palette, out);
-                        }
-                        ProviderKind::MacOs => {
-                            ui.label(
-                                RichText::new(
-                                    "Sync directly with this Mac's Contacts app. Accounts \
-                                         already connected above are skipped automatically.",
-                                )
-                                .small()
-                                .color(palette.text_muted),
-                            );
-                        }
-                        ProviderKind::Local => {}
+    if state.account_draft.step == 0 {
+        modal_window("Add Sync Source", 580.0).show(ctx, |ui| {
+            render_modal_header(ui, "Add Sync Source", &mut open, palette);
+            ui.label(
+                RichText::new(
+                    "Choose where your contacts live — credentials stay local on your device.",
+                )
+                .small()
+                .color(palette.text_muted),
+            );
+            ui.add_space(10.0);
+            render_provider_cards(ui, state, catalog, palette);
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        state.account_draft.clear_secrets();
+                        out.close = true;
                     }
                 });
-
-                render_add_direction_cards(ui, &mut state.account_draft.sync_direction, palette);
-                render_advanced_account_section(ui, state, catalog, palette);
-                ui.add_space(4.0);
             });
+        });
+    } else {
+        let provider = state.account_draft.provider;
+        let provider_label = if provider == ProviderKind::CardDav {
+            "Other Email / Server"
+        } else {
+            crate::state::AccountDraft::default_name_for(provider)
+        };
+        let title = format!("Connect {provider_label}");
+        let max_body_h = (ctx.content_rect().height() - 180.0).clamp(220.0, 480.0);
+        modal_window("Add Sync Source", 520.0).show(ctx, |ui| {
+            render_modal_header(ui, &title, &mut open, palette);
+            ScrollArea::vertical()
+                .max_height(max_body_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    // Compact provider header strip.
+                    ui.horizontal(|ui| {
+                        paint_provider_icon(ui, provider, 24.0, palette);
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(provider_label)
+                                    .font(semibold_font(13.0))
+                                    .color(palette.text),
+                            );
+                            let sub = match provider {
+                                ProviderKind::Google => {
+                                    "Gmail & Google Contacts via browser sign-in"
+                                }
+                                ProviderKind::M365 => {
+                                    "Outlook.com & Microsoft 365 via browser sign-in"
+                                }
+                                ProviderKind::ICloud => {
+                                    "iCloud Contacts & Lists via App-Specific Password"
+                                }
+                                ProviderKind::Yahoo => "Yahoo Mail & Contacts via App Password",
+                                ProviderKind::Nextcloud => {
+                                    "Self-hosted Nextcloud via 1-click browser login"
+                                }
+                                ProviderKind::MacOs => "Sync directly with this Mac's Contacts app",
+                                ProviderKind::CardDav => {
+                                    "Fastmail, Infomaniak, Mailbox.org, Posteo, Custom"
+                                }
+                                ProviderKind::Local => "Local ContactsCraft storage",
+                            };
+                            ui.label(RichText::new(sub).small().color(palette.text_muted));
+                        });
+                    });
+                    ui.add_space(8.0);
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
-        render_add_account_footer(ui, state, catalog, palette, out);
-    });
+                    subtle_card_frame(palette).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        match provider {
+                            ProviderKind::ICloud => {
+                                render_icloud_auth_fields(ui, &mut state.account_draft, palette);
+                            }
+                            ProviderKind::Yahoo => {
+                                render_yahoo_auth_fields(ui, &mut state.account_draft, palette);
+                            }
+                            ProviderKind::Nextcloud => {
+                                render_nextcloud_auth_fields(ui, &mut state.account_draft, palette);
+                            }
+                            ProviderKind::CardDav => {
+                                render_carddav_auth_fields(ui, &mut state.account_draft, palette);
+                            }
+                            ProviderKind::Google => {
+                                render_oauth_summary(ui, state, false, palette, out);
+                            }
+                            ProviderKind::M365 => {
+                                render_oauth_summary(ui, state, true, palette, out);
+                            }
+                            ProviderKind::MacOs => {
+                                ui.label(
+                                    RichText::new(
+                                        "Sync directly with this Mac's Contacts app. Accounts \
+                                         already connected above are skipped automatically.",
+                                    )
+                                    .small()
+                                    .color(palette.text_muted),
+                                );
+                            }
+                            ProviderKind::Local => {}
+                        }
+                    });
+
+                    render_add_direction_cards(
+                        ui,
+                        &mut state.account_draft.sync_direction,
+                        palette,
+                    );
+                    render_advanced_account_section(ui, state, catalog, palette);
+                    ui.add_space(4.0);
+                });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            render_add_account_footer(ui, state, catalog, palette, out);
+        });
+    }
     if !open {
         state.account_draft.clear_secrets();
         out.close = true;
@@ -2809,14 +3138,35 @@ fn render_add_account_footer(
     let is_custom_name = !raw_name.is_empty() && raw_name != default_name;
     let resolved_name = if is_custom_name {
         raw_name.to_owned()
-    } else if state.account_draft.provider == ProviderKind::ICloud
-        && !state.account_draft.apple_id.trim().is_empty()
+    } else if matches!(
+        state.account_draft.provider,
+        ProviderKind::ICloud | ProviderKind::Yahoo
+    ) && !state.account_draft.apple_id.trim().is_empty()
     {
+        let label = if state.account_draft.provider == ProviderKind::Yahoo {
+            "Yahoo"
+        } else {
+            "Apple iCloud"
+        };
         unique_account_name(
-            &format!("Apple iCloud ({})", state.account_draft.apple_id.trim()),
+            &format!("{label} ({})", state.account_draft.apple_id.trim()),
             state.account_draft.provider,
             &state.accounts,
         )
+    } else if state.account_draft.provider == ProviderKind::CardDav {
+        let preset = contactscraft_engine::CardDavPreset::from_slug(Some(
+            &state.account_draft.carddav_preset,
+        ));
+        let base = if !state.account_draft.apple_id.trim().is_empty() {
+            format!(
+                "{} ({})",
+                preset.display_name(),
+                state.account_draft.apple_id.trim()
+            )
+        } else {
+            preset.display_name().to_owned()
+        };
+        unique_account_name(&base, state.account_draft.provider, &state.accounts)
     } else {
         unique_account_name(default_name, state.account_draft.provider, &state.accounts)
     };
@@ -2824,9 +3174,22 @@ fn render_add_account_footer(
         state.account_draft.provider,
         ProviderKind::Google | ProviderKind::M365
     );
-    let is_icloud = state.account_draft.provider == ProviderKind::ICloud;
-    let has_icloud_creds = !state.account_draft.apple_id.trim().is_empty()
-        && !state.account_draft.app_password.trim().is_empty();
+    let is_nextcloud_login = state.account_draft.provider == ProviderKind::Nextcloud
+        && !state.account_draft.show_advanced;
+    let is_app_password = matches!(
+        state.account_draft.provider,
+        ProviderKind::ICloud
+            | ProviderKind::Yahoo
+            | ProviderKind::Nextcloud
+            | ProviderKind::CardDav
+    ) && !is_nextcloud_login;
+    let has_nextcloud_url = !state.account_draft.carddav_server_url.trim().is_empty();
+    let has_app_password_creds = !state.account_draft.apple_id.trim().is_empty()
+        && !state.account_draft.app_password.trim().is_empty()
+        && (!matches!(
+            state.account_draft.provider,
+            ProviderKind::Nextcloud | ProviderKind::CardDav
+        ) || !state.account_draft.carddav_server_url.trim().is_empty());
     let duplicate_singleton = matches!(
         state.account_draft.provider,
         ProviderKind::MacOs | ProviderKind::Local
@@ -2842,7 +3205,12 @@ fn render_add_account_footer(
         });
     let provider_at_cap = matches!(
         state.account_draft.provider,
-        ProviderKind::Google | ProviderKind::ICloud | ProviderKind::M365
+        ProviderKind::Google
+            | ProviderKind::ICloud
+            | ProviderKind::M365
+            | ProviderKind::Yahoo
+            | ProviderKind::Nextcloud
+            | ProviderKind::CardDav
     ) && state
         .accounts
         .iter()
@@ -2874,11 +3242,18 @@ fn render_add_account_footer(
             )),
             true,
         )
-    } else if is_icloud && !has_icloud_creds {
+    } else if is_nextcloud_login && !has_nextcloud_url {
         (
-            Some("Enter both your Apple ID and 16-character App-Specific Password.".to_owned()),
+            Some("Enter your Nextcloud server URL (e.g. https://cloud.example.com).".to_owned()),
             false,
         )
+    } else if is_app_password && !has_app_password_creds {
+        let msg = match state.account_draft.provider {
+            ProviderKind::Yahoo => "Enter both your Yahoo email and Yahoo App Password.",
+            ProviderKind::CardDav => "Enter the server URL, username/email, and password.",
+            _ => "Enter both your Apple ID and 16-character App-Specific Password.",
+        };
+        (Some(msg.to_owned()), false)
     } else {
         (None, false)
     };
@@ -2892,6 +3267,10 @@ fn render_add_account_footer(
     }
 
     ui.horizontal(|ui| {
+        if ui.button("← Back").clicked() {
+            state.account_draft.clear_secrets();
+            state.account_draft.step = 0;
+        }
         if is_oauth && state.account_draft.show_advanced {
             ui.add_enabled_ui(!blocked, |ui| {
                 if ui.button("Add Manually").clicked() {
@@ -2953,13 +3332,33 @@ fn render_add_account_footer(
                         }
                     }
                 });
+            } else if is_nextcloud_login {
+                ui.add_enabled_ui(!blocked && has_nextcloud_url, |ui| {
+                    if primary_button(ui, "Sign in with Nextcloud", palette).clicked() {
+                        let id = format!(
+                            "{}-{}",
+                            state.account_draft.provider.as_key(),
+                            &Uuid::new_v4().to_string()[..8]
+                        );
+                        state.account_draft.name = resolved_name.clone();
+                        let server_url = state.account_draft.carddav_server_url.trim().to_owned();
+                        let account = make_account_config(id.clone(), &state.account_draft);
+                        out.commands.push(Command::AddAccount { account });
+                        out.host_actions.push(HostAction::StartNextcloudLogin {
+                            account_id: id,
+                            server_url,
+                        });
+                        state.account_draft = crate::state::AccountDraft::default();
+                        out.close = true;
+                    }
+                });
             } else {
                 let add_label = if state.account_draft.provider == ProviderKind::MacOs {
                     "Connect Local macOS Contacts"
                 } else {
                     "Connect Source"
                 };
-                let can_add_direct = !blocked && (!is_icloud || has_icloud_creds);
+                let can_add_direct = !blocked && (!is_app_password || has_app_password_creds);
                 ui.add_enabled_ui(can_add_direct, |ui| {
                     if primary_button(ui, add_label, palette).clicked() {
                         let id = format!(
@@ -3005,6 +3404,15 @@ fn render_edit_credentials_modal(
         subtle_card_frame(palette).show(ui, |ui| match account.provider {
             ProviderKind::ICloud => {
                 render_icloud_auth_fields(ui, &mut state.account_draft, palette);
+            }
+            ProviderKind::Yahoo => {
+                render_yahoo_auth_fields(ui, &mut state.account_draft, palette);
+            }
+            ProviderKind::Nextcloud => {
+                render_nextcloud_auth_fields(ui, &mut state.account_draft, palette);
+            }
+            ProviderKind::CardDav => {
+                render_carddav_auth_fields(ui, &mut state.account_draft, palette);
             }
             ProviderKind::Google => {
                 render_oauth_summary(ui, state, false, palette, out);
@@ -3052,9 +3460,34 @@ fn render_edit_credentials_modal(
                         out.close = true;
                     }
                 });
-            } else if account.provider == ProviderKind::ICloud {
+            } else if account.provider == ProviderKind::Nextcloud
+                || (account.provider == ProviderKind::CardDav
+                    && account.carddav_preset.as_deref() == Some("nextcloud"))
+            {
+                let effective_url = if !state.account_draft.carddav_server_url.trim().is_empty() {
+                    state.account_draft.carddav_server_url.trim().to_owned()
+                } else {
+                    account.server_url.clone().unwrap_or_default()
+                };
+                let can_login = !effective_url.trim().is_empty();
+                ui.add_enabled_ui(can_login, |ui| {
+                    if primary_button(ui, "Sign in with Nextcloud", palette).clicked() {
+                        out.host_actions.push(HostAction::StartNextcloudLogin {
+                            account_id: account.id.clone(),
+                            server_url: effective_url.trim().to_owned(),
+                        });
+                        state.account_draft.clear_secrets();
+                        out.close = true;
+                    }
+                });
+            } else if matches!(
+                account.provider,
+                ProviderKind::ICloud | ProviderKind::Yahoo | ProviderKind::CardDav
+            ) {
                 let can_save = !state.account_draft.apple_id.trim().is_empty()
-                    && !state.account_draft.app_password.trim().is_empty();
+                    && !state.account_draft.app_password.trim().is_empty()
+                    && (account.provider != ProviderKind::CardDav
+                        || !state.account_draft.carddav_server_url.trim().is_empty());
                 ui.add_enabled_ui(can_save, |ui| {
                     if primary_button(ui, "Save Credentials", palette).clicked() {
                         push_manual_credentials(&account.id, &state.account_draft, out);
@@ -3310,7 +3743,22 @@ fn execute_confirm_action(state: &mut UiState, action: &ConfirmAction, out: &mut
             });
         }
         ConfirmAction::RemoveAccount { id, .. } => {
-            out.commands.push(Command::RemoveAccount { id: id.clone() });
+            if let Some(acc) = state.accounts.iter().find(|a| a.id == *id)
+                && (acc.provider == ProviderKind::Nextcloud
+                    || acc.carddav_preset.as_deref() == Some("nextcloud"))
+                && let Some(server_url) = acc
+                    .server_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                out.host_actions.push(HostAction::RevokeNextcloudAndRemove {
+                    account_id: id.clone(),
+                    server_url: server_url.to_owned(),
+                });
+            } else {
+                out.commands.push(Command::RemoveAccount { id: id.clone() });
+            }
         }
         ConfirmAction::DeleteGroup { id, .. } => {
             if state.nav == NavSection::Group(*id) {

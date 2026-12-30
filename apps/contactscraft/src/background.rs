@@ -14,7 +14,8 @@ use contactscraft_engine::{
 use contactscraft_sync::{
     LoopbackOAuthListener, PkcePair, ProviderCredentials, TokenExchangeParams,
     build_google_auth_url, build_m365_auth_url, build_oauth_http_client, exchange_oauth_code,
-    fetch_latest_github_release, fetch_oauth_email, oauth_token_url,
+    fetch_latest_github_release, fetch_oauth_email, oauth_token_url, poll_nextcloud_login_flow,
+    revoke_nextcloud_app_password, start_nextcloud_login_flow,
 };
 
 /// Parameters to run an interactive PKCE browser OAuth2 sign-in flow.
@@ -35,6 +36,14 @@ pub enum BackgroundSyncCommand {
         force: bool,
     },
     StartOAuth(OAuthStartParams),
+    StartNextcloudLogin {
+        account_id: String,
+        server_url: String,
+    },
+    RevokeNextcloudAndRemove {
+        account_id: String,
+        server_url: String,
+    },
     CheckForUpdates,
     Shutdown,
 }
@@ -156,6 +165,59 @@ impl BackgroundSyncHandle {
                                 BackgroundSyncEvent::UpdateCheckFinished(res),
                             );
                         }
+                        Ok(BackgroundSyncCommand::StartNextcloudLogin {
+                            account_id,
+                            server_url,
+                        }) => {
+                            let nc_db_path = db_path.clone();
+                            let nc_backup_dir = backup_dir.clone();
+                            let nc_creds_path = creds_path.clone();
+                            let nc_evt_tx = evt_tx.clone();
+                            let nc_egui_ctx = egui_ctx.clone();
+                            let _ = thread::Builder::new()
+                                .name("contactscraft-nextcloud-login".to_owned())
+                                .spawn(move || {
+                                    let Ok(nc_rt) = tokio::runtime::Builder::new_current_thread()
+                                        .enable_all()
+                                        .build()
+                                    else {
+                                        emit_event(
+                                            &nc_evt_tx,
+                                            &nc_egui_ctx,
+                                            BackgroundSyncEvent::OAuthFailed(
+                                                "failed starting Nextcloud login runtime"
+                                                    .to_owned(),
+                                            ),
+                                        );
+                                        return;
+                                    };
+                                    let job = OAuthJobCtx {
+                                        rt: &nc_rt,
+                                        db_path: &nc_db_path,
+                                        backup_dir: &nc_backup_dir,
+                                        creds_path: &nc_creds_path,
+                                        use_keychain,
+                                        evt_tx: &nc_evt_tx,
+                                        egui_ctx: &nc_egui_ctx,
+                                    };
+                                    run_nextcloud_login_once(&job, account_id, server_url);
+                                });
+                        }
+                        Ok(BackgroundSyncCommand::RevokeNextcloudAndRemove {
+                            account_id,
+                            server_url,
+                        }) => {
+                            let job = OAuthJobCtx {
+                                rt: &rt,
+                                db_path: &db_path,
+                                backup_dir: &backup_dir,
+                                creds_path: &creds_path,
+                                use_keychain,
+                                evt_tx: &evt_tx,
+                                egui_ctx: &egui_ctx,
+                            };
+                            run_nextcloud_revoke_and_remove(&job, account_id, server_url);
+                        }
                         Ok(BackgroundSyncCommand::StartOAuth(params)) => {
                             let oauth_db_path = db_path.clone();
                             let oauth_backup_dir = backup_dir.clone();
@@ -230,6 +292,24 @@ impl BackgroundSyncHandle {
         let _ = self.tx.send(BackgroundSyncCommand::StartOAuth(params));
     }
 
+    /// Start Nextcloud Login Flow v2 browser authorization on the background runtime.
+    pub fn start_nextcloud_login(&self, account_id: String, server_url: String) {
+        let _ = self.tx.send(BackgroundSyncCommand::StartNextcloudLogin {
+            account_id,
+            server_url,
+        });
+    }
+
+    /// Best-effort revoke Nextcloud app password on the server, then remove the account locally.
+    pub fn revoke_nextcloud_and_remove(&self, account_id: String, server_url: String) {
+        let _ = self
+            .tx
+            .send(BackgroundSyncCommand::RevokeNextcloudAndRemove {
+                account_id,
+                server_url,
+            });
+    }
+
     /// Check GitHub Releases for a newer version of ContactsCraft.
     pub fn check_for_updates(&self) {
         let _ = self.tx.send(BackgroundSyncCommand::CheckForUpdates);
@@ -290,6 +370,119 @@ struct OAuthJobCtx<'a> {
     use_keychain: bool,
     evt_tx: &'a Sender<BackgroundSyncEvent>,
     egui_ctx: &'a eframe::egui::Context,
+}
+
+fn run_nextcloud_login_once(job: &OAuthJobCtx<'_>, account_id: String, server_url: String) {
+    let result = job
+        .rt
+        .block_on(execute_nextcloud_login(job, &account_id, &server_url));
+    match result {
+        Ok(msg) => {
+            crate::logging::log_info(&format!("Nextcloud login completed: {msg}"));
+            emit_event(
+                job.evt_tx,
+                job.egui_ctx,
+                BackgroundSyncEvent::OAuthCompleted {
+                    account_id,
+                    message: msg,
+                },
+            );
+        }
+        Err(err) => {
+            crate::logging::log_error(&format!("Nextcloud login failed: {err}"));
+            emit_event(
+                job.evt_tx,
+                job.egui_ctx,
+                BackgroundSyncEvent::OAuthFailed(err),
+            );
+        }
+    }
+}
+
+async fn execute_nextcloud_login(
+    job: &OAuthJobCtx<'_>,
+    account_id: &str,
+    server_url: &str,
+) -> Result<String, String> {
+    let http = build_oauth_http_client().map_err(|e| e.to_string())?;
+    let user_agent = concat!("ContactsCraft/", env!("CARGO_PKG_VERSION"));
+    let init = start_nextcloud_login_flow(&http, server_url, user_agent)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_event(
+        job.evt_tx,
+        job.egui_ctx,
+        BackgroundSyncEvent::OpenUrl(init.login_url),
+    );
+    let nc_creds = poll_nextcloud_login_flow(
+        &http,
+        &init.poll_endpoint,
+        &init.poll_token,
+        Duration::from_secs(20 * 60),
+        Duration::from_secs(2),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut store = open_desktop_creds(job.creds_path, job.use_keychain);
+    store
+        .set(
+            account_id,
+            ProviderCredentials::AppPassword {
+                apple_id: nc_creds.login_name.clone(),
+                app_password: nc_creds.app_password,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+    if let Ok(mut engine) = Engine::open(
+        job.db_path,
+        job.backup_dir.to_path_buf(),
+        None,
+        Box::new(open_desktop_creds(job.creds_path, job.use_keychain)),
+    ) && let Ok(CommandOutput::Accounts { accounts }) = engine.dispatch(Command::ListAccounts)
+        && let Some(mut acc) = accounts.iter().find(|a| a.id == account_id).cloned()
+    {
+        acc.last_error = None;
+        acc.enabled = true;
+        acc.server_url = Some(nc_creds.server.clone());
+        acc.account_email = Some(nc_creds.login_name.clone());
+        let _ = engine.dispatch(Command::UpdateAccount { account: acc });
+    }
+    Ok(format!("Connected Nextcloud ({})", nc_creds.login_name))
+}
+
+fn run_nextcloud_revoke_and_remove(job: &OAuthJobCtx<'_>, account_id: String, server_url: String) {
+    let store = open_desktop_creds(job.creds_path, job.use_keychain);
+    if let Ok(Some(ProviderCredentials::AppPassword {
+        apple_id,
+        app_password,
+    })) = store.get(&account_id)
+        && let Ok(http) = build_oauth_http_client()
+        && let Err(err) = job.rt.block_on(revoke_nextcloud_app_password(
+            &http,
+            &server_url,
+            &apple_id,
+            &app_password,
+        ))
+    {
+        crate::logging::log_warn(&format!(
+            "Nextcloud app password revocation failed (continuing local removal): {err}"
+        ));
+    }
+    if let Ok(mut engine) = Engine::open(
+        job.db_path,
+        job.backup_dir.to_path_buf(),
+        None,
+        Box::new(open_desktop_creds(job.creds_path, job.use_keychain)),
+    ) {
+        let _ = engine.dispatch(Command::RemoveAccount { id: account_id });
+    }
+    emit_event(
+        job.evt_tx,
+        job.egui_ctx,
+        BackgroundSyncEvent::Completed("Removed Nextcloud source".to_owned()),
+    );
 }
 
 fn run_oauth_once(job: &OAuthJobCtx<'_>, params: OAuthStartParams) {

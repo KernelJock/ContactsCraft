@@ -1,0 +1,17 @@
+services:
+  nextcloud:
+    image: nextcloud:30-apache
+    container_name: contactscraft-nextcloud-dev
+    ports:
+      - "127.0.0.1:8088:80"
+    environment:
+      NEXTCLOUD_ADMIN_USER: demo
+      NEXTCLOUD_ADMIN_PASSWORD: demo-local-only
+      NEXTCLOUD_TRUSTED_DOMAINS: "127.0.0.1 localhost"
+      SQLITE_DATABASE: nextcloud
+    volumes:
+      - nextcloud_data:/var/www/html
+    restart: unless-stopped
+
+volumes:
+  nextcloud_data:

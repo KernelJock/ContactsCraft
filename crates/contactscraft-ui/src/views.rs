@@ -51,6 +51,13 @@ fn provider_description(kind: ProviderKind) -> &'static str {
             "Syncs with this Mac's Contacts app while skipping accounts already connected directly."
         }
         ProviderKind::ICloud => "Syncs contacts, photos, and lists with Apple iCloud.",
+        ProviderKind::Yahoo => "Syncs contacts and photos with Yahoo Mail & Contacts.",
+        ProviderKind::Nextcloud => {
+            "Syncs contacts and groups with your self-hosted Nextcloud server."
+        }
+        ProviderKind::CardDav => {
+            "Syncs contacts and groups with Fastmail, Mailbox.org, Posteo, or a custom CardDAV server."
+        }
         ProviderKind::Google => "Syncs contacts, labels, and photos with Google Contacts.",
         ProviderKind::M365 => {
             "Syncs contacts, categories, and photos with Outlook & Microsoft 365."
@@ -494,6 +501,9 @@ fn render_account_card(
                                     ProviderKind::Google => "Google Contacts",
                                     ProviderKind::M365 => "Microsoft 365",
                                     ProviderKind::ICloud => "Apple iCloud",
+                                    ProviderKind::Yahoo => "Yahoo Contacts",
+                                    ProviderKind::Nextcloud => "Nextcloud",
+                                    ProviderKind::CardDav => "CardDAV Server",
                                     _ => acc.name.as_str(),
                                 }
                             }
@@ -718,6 +728,9 @@ fn backup_provider_label(provider: BackupProvider) -> &'static str {
         BackupProvider::ICloud => "iCloud",
         BackupProvider::Google => "Google",
         BackupProvider::M365 => "Microsoft 365",
+        BackupProvider::Yahoo => "Yahoo",
+        BackupProvider::Nextcloud => "Nextcloud",
+        BackupProvider::CardDav => "CardDAV",
         BackupProvider::MacOs => "macOS",
     }
 }
@@ -950,6 +963,9 @@ pub fn render_backups(
                 (Some(BackupProvider::ICloud), "iCloud"),
                 (Some(BackupProvider::Google), "Google"),
                 (Some(BackupProvider::M365), "Microsoft 365"),
+                (Some(BackupProvider::Yahoo), "Yahoo"),
+                (Some(BackupProvider::Nextcloud), "Nextcloud"),
+                (Some(BackupProvider::CardDav), "CardDAV"),
                 (Some(BackupProvider::MacOs), "macOS"),
             ];
             let filtered: Vec<_> = state
@@ -1909,6 +1925,9 @@ fn backup_provider_slug(provider: BackupProvider) -> &'static str {
         BackupProvider::Google => "google",
         BackupProvider::ICloud => "icloud",
         BackupProvider::M365 => "m365",
+        BackupProvider::Yahoo => "yahoo",
+        BackupProvider::Nextcloud => "nextcloud",
+        BackupProvider::CardDav => "carddav",
         BackupProvider::MacOs => "macos",
     }
 }

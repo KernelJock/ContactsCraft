@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Stop juggling scattered address books. Unify your contacts in one clean, private hub.</strong><br/>
-  Free, open-source contact management &amp; sync for Google, Microsoft 365, Apple iCloud, and macOS — no subscriptions, no cloud relays, and no vendor lock-in.
+  Free, open-source contact management &amp; sync for Google, Microsoft 365, Apple iCloud, Yahoo, Nextcloud, CardDAV, and macOS — no subscriptions, no cloud relays, and no vendor lock-in.
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@
 
 Most people have contacts fragmented across work email, personal Gmail, iCloud, and an old phone backup—with half-updated phone numbers, duplicate cards, and mismatched lists. **ContactsCraft** brings every account together into **one unified source of truth** right on your computer:
 
-- **Unify Every Account into One Master List** — Bring together up to 5 accounts each from **Google Contacts**, **Microsoft 365 / Outlook.com**, and **Apple iCloud** (plus **Local macOS Contacts**) without switching tabs or losing track of where someone lives.
+- **Unify Every Account into One Master List** — Bring together up to 5 accounts each from **Google Contacts**, **Microsoft 365 / Outlook.com**, **Apple iCloud**, **Yahoo**, **Nextcloud** (1-click Login Flow v2), and generic **CardDAV** servers (`Fastmail`, `Infomaniak`, `Mailbox.org`, `Posteo`, `Custom`) — plus **Local macOS Contacts** — without switching tabs or losing track of where someone lives.
 - **Keep Work &amp; Personal Strictly Separate** — Tag any mix of accounts and contacts as **Work**, **Personal**, or **Shared**, and scope syncs to specific **Groups &amp; Lists** so corporate directories never leak into personal address books (or vice versa).
 - **Edit Once, Stay Updated Everywhere** — Update a phone number, job title, photo, or group once and let ContactsCraft keep your connected accounts in sync—with **Two-Way**, **Download Only**, or **Upload Only** control per account.
 - **90-Day Trash &amp; Mass-Deletion Guards** — Recover deleted contacts for up to **90 days** in **Trash**, with an automatic **Mass-Deletion Guard** review modal (`> 25` contacts), multi-account bulk-delete warnings, and an expandable **Activity Log** with local timestamps, **Changes only** filtering, and redacted field-level diffs.
@@ -77,6 +77,9 @@ Most people have contacts fragmented across work email, personal Gmail, iCloud, 
 | **Google Contacts** | Two-Way, Download Only, Upload Only | Direct browser sign-in, photos, labels, multi-account (up to 5) |
 | **Microsoft 365 / Outlook.com** | Two-Way, Download Only, Upload Only | Direct browser sign-in, photos, categories, multi-account (up to 5) |
 | **Apple iCloud** | Two-Way, Download Only, Upload Only | Direct iCloud sync with app-specific password, photos, groups |
+| **Yahoo** | Two-Way, Download Only, Upload Only | Dedicated Yahoo card &amp; App Password setup, automatic retry on transient `5xx` errors |
+| **Nextcloud** | Two-Way, Download Only, Upload Only | 1-click Login Flow v2 browser sign-in, prefers writable addressbooks, revokes app password on disconnect |
+| **Other Email / Server (CardDAV)** | Two-Way, Download Only, Upload Only | Presets for **Fastmail**, **Infomaniak (kSuite)**, **Mailbox.org**, **Posteo**, and **Custom Server** (`/.well-known/carddav`, `CATEGORIES` groups, read-only privilege guard) |
 | **Local macOS Contacts** | Two-Way (iCloud / On My Mac), Pull-Only (mirrored accounts) | Native `Contacts.framework` integration; automatically skips mirrored Google, Exchange, and iCloud containers when direct cloud connectors are active |
 
 > **Tip for First-Time Sync:** Start new accounts in **Download Only** mode if you want to inspect your imported contacts and backups before enabling **Two-Way Sync**.
@@ -93,7 +96,7 @@ Most multi-account contact sync tools and personal CRM apps lock basic features 
 | :--- | :--- | :--- |
 | **Pricing & Licensing** | **100% Free** (`MIT OR Apache-2.0`), no subscriptions or feature paywalls | Recurring monthly/annual subscription or paid per-version license |
 | **Data Privacy** | **Local-only** — contacts, photos, and `.vcf` backups stay on your machine | Often routed through or stored on vendor cloud servers |
-| **Multi-Account Sync** | Up to **5 accounts each** for Google, Microsoft 365, and iCloud + Local macOS | Often capped on free tiers or locked to one platform |
+| **Multi-Account Sync** | Up to **5 accounts each** for Google, Microsoft 365, iCloud, Yahoo, Nextcloud, and CardDAV + Local macOS | Often capped on free tiers or locked to one platform |
 | **Work / Personal Isolation &amp; Scoping** | **Included** — Work/Personal/Shared profiles &amp; per-account group scoping | Rarely supported; accounts often mix together |
 | **Bulk Editing** | **Included** — Batch-edit Company, Title, Profile, Pin, Groups &amp; Notes with auto-backup | Often limited or missing on web/desktop clients |
 | **Merge &amp; Fix** | **Included** — exact &amp; fuzzy matching, field-level preview, batch Merge All, hygiene cleanup | Often gated behind paid tiers or manual-only |

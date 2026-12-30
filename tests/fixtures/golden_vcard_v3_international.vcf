@@ -1,0 +1,52 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:aaaaaaaa-1111-4111-8111-111111111111
+N:田中;太郎;;;
+FN:田中 太郎
+X-PHONETIC-LAST-NAME:タナカ
+X-PHONETIC-FIRST-NAME:タロウ
+ORG:北極星ロボティクス;研究開発部
+TITLE:主任エンジニア
+item1.EMAIL;TYPE=INTERNET:taro.tanaka@example.jp
+item1.X-ABLabel:_$!<Work>!$_
+item2.TEL:+81355550199
+item2.X-ABLabel:Direct Line
+item3.ADR:;;渋谷区桜丘町1-2\nセルリアンビル 14F;東京都;;150-8512;日本
+item3.X-ABLabel:Tokyo Office
+item4.URL:https://taro.example.jp
+item4.X-ABLabel:_$!<HomePage>!$_
+item5.X-ABRELATEDNAMES:花子 田中
+item5.X-ABLabel:_$!<Spouse>!$_
+BDAY:1988-11-04
+NOTE:会議メモ 🚀\n家族: 👨‍👩‍👧‍👦 と参加\, セミコロン\; テスト 🎉
+CATEGORIES:Robotics,Tokyo
+X-SOCIALPROFILE;TYPE=mastodon:https://mastodon.example/@taro
+X-SIGNAL-UUID:11111111-aaaa-4bbb-8ccc-222222222222
+X-CUSTOM-SYNC-META:synthetic-v1
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+UID:bbbbbbbb-2222-4222-8222-222222222222
+N:المنصور;أحمد;;;
+FN:أحمد المنصور
+ORG:مختبرات الأفق
+TITLE:مهندس أنظمة
+EMAIL;TYPE=WORK:ahmed.almansoor@example.ae
+TEL;TYPE=CELL:+971505550142
+ADR;TYPE=WORK:;;شارع الشيخ زايد\nالبرج الشمالي 8;دبي;;00000;الإمارات
+NOTE:اجتماع تقني ✨\nتواصل مباشر مع فريق الهندسة
+CATEGORIES:Engineering,Global
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+UID:cccccccc-3333-4333-8333-333333333333
+N:כהן;נועה;;;
+FN:נועה כהן
+ORG:מערכות שחר
+TITLE:מובילת מוצר
+EMAIL;TYPE=HOME:noa.cohen@example.il
+TEL;TYPE=CELL:+972505550188
+ADR;TYPE=HOME:;;רוטשילד 45\nקומה 3;תל אביב;;6688312;ישראל
+NOTE:הערת בדיקה 🌟
+X-DEPT-CODE:IL-042
+END:VCARD

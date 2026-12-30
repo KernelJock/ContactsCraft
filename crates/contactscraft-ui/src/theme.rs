@@ -598,6 +598,53 @@ pub fn provider_badge_style(key: &str, palette: &ThemePalette) -> (&'static str,
                 Color32::from_rgb(238, 242, 255)
             },
         )
+    } else if lower.contains("yahoo") {
+        (
+            "Yahoo",
+            if palette.is_dark {
+                Color32::from_rgb(196, 181, 253)
+            } else {
+                Color32::from_rgb(96, 1, 210)
+            },
+            if palette.is_dark {
+                Color32::from_rgb(46, 26, 84)
+            } else {
+                Color32::from_rgb(245, 243, 255)
+            },
+        )
+    } else if lower.contains("nextcloud") {
+        (
+            "Nextcloud",
+            if palette.is_dark {
+                Color32::from_rgb(56, 189, 248)
+            } else {
+                Color32::from_rgb(0, 130, 201)
+            },
+            if palette.is_dark {
+                Color32::from_rgb(14, 47, 68)
+            } else {
+                Color32::from_rgb(240, 249, 255)
+            },
+        )
+    } else if lower.contains("carddav")
+        || lower.contains("fastmail")
+        || lower.contains("infomaniak")
+        || lower.contains("mailbox")
+        || lower.contains("posteo")
+    {
+        (
+            "CardDAV",
+            if palette.is_dark {
+                Color32::from_rgb(94, 234, 212)
+            } else {
+                Color32::from_rgb(15, 118, 110)
+            },
+            if palette.is_dark {
+                Color32::from_rgb(17, 52, 50)
+            } else {
+                Color32::from_rgb(240, 253, 250)
+            },
+        )
     } else if lower.contains("macos") {
         ("macOS", palette.text_muted, palette.control)
     } else if lower == "local" {

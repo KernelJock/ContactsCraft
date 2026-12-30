@@ -927,6 +927,7 @@ impl ContactsCraftApp {
                     if let Some(provider) = out.open_add_account {
                         self.open_modal(ActiveModal::AddAccount);
                         self.state.account_draft.set_provider(provider);
+                        self.state.account_draft.step = 1;
                     }
                     self.pending_host_actions.extend(out.host_actions);
                     self.run_command_list(out.commands);
@@ -981,6 +982,7 @@ impl ContactsCraftApp {
                     if let Some(provider) = out.open_add_account {
                         self.open_modal(ActiveModal::AddAccount);
                         self.state.account_draft.set_provider(provider);
+                        self.state.account_draft.step = 1;
                     }
                     if let Some(tab) = out.open_help_tab {
                         self.state.help_tab = tab;

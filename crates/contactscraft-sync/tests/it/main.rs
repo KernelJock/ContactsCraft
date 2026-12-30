@@ -526,6 +526,8 @@ async fn hub_sync_enforces_mass_delete_guard_and_isolation()
         account_profile: AccountProfile::Work,
         scoped_groups: Vec::new(),
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
 
@@ -761,6 +763,8 @@ async fn local_wins_push_preserves_edit_and_readonly_links()
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         contacts: vec![local],
@@ -834,6 +838,8 @@ async fn pre_pull_deletion_and_tombstone_prevents_resurrection()
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         deleted_contacts: vec![contactscraft_core::DeletedContactTombstone {
@@ -931,6 +937,8 @@ async fn multi_account_same_provider_pushes_to_both_accounts()
                 account_profile: AccountProfile::All,
                 scoped_groups: Vec::new(),
                 account_email: None,
+                server_url: None,
+                carddav_preset: None,
                 last_error: None,
             },
             AccountConfig {
@@ -943,6 +951,8 @@ async fn multi_account_same_provider_pushes_to_both_accounts()
                 account_profile: AccountProfile::All,
                 scoped_groups: Vec::new(),
                 account_email: None,
+                server_url: None,
+                carddav_preset: None,
                 last_error: None,
             },
         ],
@@ -1014,6 +1024,8 @@ async fn push_conflict_and_readonly_delete_false_handled_properly()
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         contacts: vec![CanonicalContact {
@@ -1417,6 +1429,8 @@ async fn hub_sync_reconciles_pulled_and_pushed_groups_and_avatars()
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         ..HubState::default()
@@ -1931,6 +1945,8 @@ async fn hub_sync_multi_provider_push_hash_isolation_profile_stamp_metadata_merg
             account_profile: AccountProfile::Work,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         contacts: vec![
@@ -2062,6 +2078,8 @@ async fn hub_sync_multi_provider_push_hash_isolation_profile_stamp_metadata_merg
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: None,
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         deleted_contacts: tombstones,
@@ -2277,6 +2295,8 @@ async fn provider_filter_preserves_other_dirty_flags_and_pulled_contact_pushes_t
                 account_profile: AccountProfile::All,
                 scoped_groups: Vec::new(),
                 account_email: None,
+                server_url: None,
+                carddav_preset: None,
                 last_error: None,
             },
             AccountConfig {
@@ -2289,6 +2309,8 @@ async fn provider_filter_preserves_other_dirty_flags_and_pulled_contact_pushes_t
                 account_profile: AccountProfile::All,
                 scoped_groups: Vec::new(),
                 account_email: None,
+                server_url: None,
+                carddav_preset: None,
                 last_error: None,
             },
         ],
@@ -2857,6 +2879,8 @@ async fn photo_reencoding_echo_does_not_loop_but_real_remote_change_pulls()
         account_profile: AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: Some("a@example.org".to_owned()),
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     let acc_m = AccountConfig {
@@ -2869,6 +2893,8 @@ async fn photo_reencoding_echo_does_not_loop_but_real_remote_change_pulls()
         account_profile: AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: Some("b@example.org".to_owned()),
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     let mut contact = CanonicalContact {
@@ -3123,6 +3149,8 @@ async fn group_membership_edit_pushes_and_clears_pending_state()
             account_profile: AccountProfile::All,
             scoped_groups: Vec::new(),
             account_email: Some("nadia@example.com".to_owned()),
+            server_url: None,
+            carddav_preset: None,
             last_error: None,
         }],
         groups: vec![contactscraft_core::ContactGroup {
@@ -3212,5 +3240,427 @@ async fn group_membership_edit_pushes_and_clears_pending_state()
         post_plan.total, 0,
         "contact must no longer remain pending after sync"
     );
+    Ok(())
+}
+
+#[test]
+fn icloud_photo_compression_stays_under_224kb_vcard_ceiling()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{ICLOUD_MAX_PHOTO_BYTES, prepare_icloud_photo_jpeg};
+    use contactscraft_vcard::{embed_vcard_photo, extract_vcard_photo};
+    use image::{ImageBuffer, Rgba};
+
+    // Deterministic high-entropy 1600x1200 RGBA image (> 224 KB uncompressed/high-quality JPEG).
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let img = ImageBuffer::from_fn(1600, 1200, |_x, _y| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let r = (state >> 56) as u8;
+        let g = (state >> 48) as u8;
+        let b = (state >> 40) as u8;
+        Rgba([r, g, b, 255])
+    });
+    let mut raw_png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(
+        &mut std::io::Cursor::new(&mut raw_png),
+        image::ImageFormat::Png,
+    )?;
+    assert!(raw_png.len() > 224 * 1024);
+
+    let compressed = prepare_icloud_photo_jpeg(&raw_png)?;
+    assert!(
+        compressed.len() <= ICLOUD_MAX_PHOTO_BYTES,
+        "compressed photo ({} bytes) exceeded iCloud cap ({ICLOUD_MAX_PHOTO_BYTES})",
+        compressed.len()
+    );
+
+    let base_vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ffffffff-6666-4666-8666-666666666666\r\nFN:Photo Limit Test\r\nN:Test;Photo Limit;;;\r\nEND:VCARD\r\n";
+    let embedded = embed_vcard_photo(base_vcard, &compressed);
+    assert!(
+        embedded.len() < 224 * 1024,
+        "embedded vCard ({} bytes) exceeded 224 KB iCloud ceiling",
+        embedded.len()
+    );
+    for physical in embedded.split("\r\n") {
+        assert!(
+            physical.len() <= 75,
+            "physical line exceeded 75 bytes ({}): {physical}",
+            physical.len()
+        );
+    }
+    let recovered = extract_vcard_photo(&embedded).ok_or("expected embedded photo to extract")?;
+    assert_eq!(recovered.bytes, compressed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn generic_carddav_well_known_discovery_and_read_only_privilege_guard()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{CardDavPreset, GenericCardDavConnector};
+
+    let well_known_hits = Arc::new(std::sync::Mutex::new(0usize));
+    let wk_clone = Arc::clone(&well_known_hits);
+    let (base_url, _seen) = spawn_mock_server(move |method, path| {
+        if method == "PROPFIND" && path == "/.well-known/carddav" {
+            *wk_clone.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/.well-known/carddav</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/dav/principal/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/dav/principal/" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/dav/principal/</d:href><d:propstat><d:prop><card:addressbook-home-set><d:href>/dav/home/</d:href></card:addressbook-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/dav/home/" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/dav/home/system/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        (404, "text/plain".to_owned(), String::new(), Vec::new())
+    })
+    .await?;
+
+    let connector = GenericCardDavConnector::new(CardDavPreset::Fastmail, &base_url);
+    let creds = ProviderCredentials::AppPassword {
+        apple_id: "user@example.org".to_owned(),
+        app_password: "synthetic-password".to_owned(),
+    };
+    let book_url = connector.discover_addressbook(&creds).await?;
+    assert!(book_url.ends_with("/dav/home/system"));
+    assert_eq!(
+        *well_known_hits.lock().unwrap_or_else(|e| e.into_inner()),
+        1
+    );
+    assert!(connector.is_read_only().await);
+
+    let contact = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Read".to_owned(),
+        last_name: "Only".to_owned(),
+        ..CanonicalContact::default()
+    };
+    let push_res = connector.push_contact(&creds, &contact, None, &[]).await?;
+    assert!(push_res.skipped);
+    assert_eq!(
+        push_res.skip_reason.as_deref(),
+        Some("read-only CardDAV addressbook")
+    );
+    assert!(
+        !connector
+            .delete_resource_with_etag(&creds, "item.vcf", None)
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn generic_carddav_categories_groups_and_original_uid_preservation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{CardDavPreset, GenericCardDavConnector};
+
+    let put_path = Arc::new(std::sync::Mutex::new(String::new()));
+    let pp_clone = Arc::clone(&put_path);
+    let report_xml = r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+  <d:response>
+    <d:href>/book/custom-uid-42.vcf</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getetag>"etag-cat-1"</d:getetag>
+        <card:address-data><![CDATA[BEGIN:VCARD
+VERSION:3.0
+UID:custom-uid-42
+N:Rostova;Elena;;;
+FN:Elena Rostova
+EMAIL;TYPE=WORK:elena@example.org
+CATEGORIES:Leadership,Product
+END:VCARD]]></card:address-data>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#
+        .to_owned();
+
+    let (base_url, _seen) = spawn_mock_server(move |method, path| {
+        if method == "REPORT" {
+            return (207, "application/xml".to_owned(), report_xml.clone(), Vec::new());
+        }
+        if method == "PROPFIND" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/book/</d:href><d:propstat><d:prop><d:sync-token>tok-1</d:sync-token></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PUT" {
+            *pp_clone.lock().unwrap_or_else(|e| e.into_inner()) = path.to_owned();
+            return (
+                204,
+                "text/plain".to_owned(),
+                String::new(),
+                vec![("ETag".to_owned(), "\"etag-cat-2\"".to_owned())],
+            );
+        }
+        (404, "text/plain".to_owned(), String::new(), Vec::new())
+    })
+    .await?;
+
+    let connector = GenericCardDavConnector::new(CardDavPreset::Custom, &base_url)
+        .with_addressbook_url(&format!("{base_url}/book"));
+    let creds = ProviderCredentials::AppPassword {
+        apple_id: "demo".to_owned(),
+        app_password: "demo".to_owned(),
+    };
+    let pulled = connector.pull_addressbook_with_token(&creds, None).await?;
+    assert_eq!(pulled.records.len(), 1);
+    assert_eq!(pulled.groups.len(), 2);
+    assert!(pulled.groups.iter().any(|g| g.name == "Leadership"));
+    assert!(pulled.groups.iter().any(|g| g.name == "Product"));
+
+    let contact = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Elena".to_owned(),
+        last_name: "Rostova".to_owned(),
+        ..CanonicalContact::default()
+    };
+    let existing_link = contactscraft_core::ProviderLink {
+        provider: ProviderKind::CardDav,
+        remote_id: "/book/custom-uid-42.vcf".to_owned(),
+        etag: Some("etag-cat-1".to_owned()),
+        last_synced_hash: None,
+        last_synced_avatar_hash: None,
+        last_pushed_photo_hash: None,
+        last_pushed_at: None,
+        raw_vcard: None,
+        read_only: false,
+        read_only_reason: None,
+        metadata: BTreeMap::new(),
+    };
+    let res = connector
+        .push_contact(
+            &creds,
+            &contact,
+            Some(&existing_link),
+            &["Leadership".to_owned(), "Design".to_owned()],
+        )
+        .await?;
+    assert_eq!(res.etag.as_deref(), Some("etag-cat-2"));
+    assert_eq!(
+        *put_path.lock().unwrap_or_else(|e| e.into_inner()),
+        "/book/custom-uid-42.vcf"
+    );
+    let sent_vcard = res.raw_vcard.as_deref().ok_or("missing raw_vcard")?;
+    assert!(sent_vcard.contains("UID:custom-uid-42"));
+    assert!(sent_vcard.contains("CATEGORIES:Design,Leadership"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn yahoo_preset_skips_well_known_retries_503_and_skips_groups()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{CardDavPreset, GenericCardDavConnector};
+
+    let wk_seen = Arc::new(std::sync::Mutex::new(false));
+    let root_attempts = Arc::new(std::sync::Mutex::new(0usize));
+    let wk_clone = Arc::clone(&wk_seen);
+    let ra_clone = Arc::clone(&root_attempts);
+
+    let (base_url, _seen) = spawn_mock_server(move |method, path| {
+        if path == "/.well-known/carddav" {
+            *wk_clone.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            return (301, "text/plain".to_owned(), String::new(), Vec::new());
+        }
+        if method == "PROPFIND" && path == "/" {
+            let mut n = ra_clone.lock().unwrap_or_else(|e| e.into_inner());
+            *n += 1;
+            if *n == 1 {
+                return (503, "text/plain".to_owned(), "unavailable".to_owned(), Vec::new());
+            }
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/principals/users/demo/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/principals/users/demo/" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/principals/users/demo/</d:href><d:propstat><d:prop><card:addressbook-home-set><d:href>/dav/demo/</d:href></card:addressbook-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/dav/demo/" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/dav/demo/AB/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        (404, "text/plain".to_owned(), String::new(), Vec::new())
+    })
+    .await?;
+
+    let connector =
+        GenericCardDavConnector::new(CardDavPreset::Yahoo, &base_url).with_retry_base_ms(5);
+    let creds = ProviderCredentials::AppPassword {
+        apple_id: "demo@yahoo.com".to_owned(),
+        app_password: "synthetic-app-password".to_owned(),
+    };
+    let book_url = connector.discover_addressbook(&creds).await?;
+    assert!(book_url.ends_with("/dav/demo/AB"));
+    assert!(!*wk_seen.lock().unwrap_or_else(|e| e.into_inner()));
+    assert_eq!(*root_attempts.lock().unwrap_or_else(|e| e.into_inner()), 2);
+
+    // Yahoo GroupMode::None skips group vCard uploads cleanly.
+    let pushed_group = connector.push_group(&creds, "grp-1", "Family", &[]).await?;
+    assert!(pushed_group.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn nextcloud_login_flow_v2_poll_discovery_and_revoke()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{
+        CardDavPreset, GenericCardDavConnector, poll_nextcloud_login_flow,
+        revoke_nextcloud_app_password, start_nextcloud_login_flow,
+    };
+    use std::time::Duration;
+
+    let poll_attempts = Arc::new(std::sync::Mutex::new(0usize));
+    let revoked = Arc::new(std::sync::Mutex::new(false));
+    let pa_clone = Arc::clone(&poll_attempts);
+    let rev_clone = Arc::clone(&revoked);
+    let server_holder: Arc<std::sync::Mutex<String>> =
+        Arc::new(std::sync::Mutex::new(String::new()));
+    let sh_clone = Arc::clone(&server_holder);
+
+    let (base_url, _seen) = spawn_mock_server(move |method, path| {
+        let base = sh_clone.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if method == "POST" && path == "/index.php/login/v2" {
+            return (
+                200,
+                "application/json".to_owned(),
+                format!(
+                    r#"{{"login":"{base}/login/v2/flow/abc","poll":{{"token":"tok-nc-1","endpoint":"{base}/login/v2/poll"}}}}"#
+                ),
+                Vec::new(),
+            );
+        }
+        if method == "POST" && path == "/login/v2/poll" {
+            let mut n = pa_clone.lock().unwrap_or_else(|e| e.into_inner());
+            *n += 1;
+            if *n == 1 {
+                return (404, "application/json".to_owned(), "{}".to_owned(), Vec::new());
+            }
+            return (
+                200,
+                "application/json".to_owned(),
+                format!(
+                    r#"{{"server":"{base}","loginName":"alice","appPassword":"synthetic-nc-app-pw"}}"#
+                ),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/.well-known/carddav" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/.well-known/carddav</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/remote.php/dav/principals/users/alice/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/remote.php/dav/principals/users/alice/" {
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/remote.php/dav/principals/users/alice/</d:href><d:propstat><d:prop><card:addressbook-home-set><d:href>/remote.php/dav/addressbooks/users/alice/</d:href></card:addressbook-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "PROPFIND" && path == "/remote.php/dav/addressbooks/users/alice/" {
+            // Read-only System Address Book listed FIRST, writable Personal book SECOND.
+            return (
+                207,
+                "application/xml".to_owned(),
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+                  <d:response>
+                    <d:href>/remote.php/dav/addressbooks/users/alice/system/</d:href>
+                    <d:propstat><d:prop>
+                      <d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>
+                      <d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>
+                    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+                  </d:response>
+                  <d:response>
+                    <d:href>/remote.php/dav/addressbooks/users/alice/contacts/</d:href>
+                    <d:propstat><d:prop>
+                      <d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>
+                      <d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>
+                    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+                  </d:response>
+                </d:multistatus>"#.to_owned(),
+                Vec::new(),
+            );
+        }
+        if method == "DELETE" && path == "/ocs/v2.php/core/apppassword" {
+            *rev_clone.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            return (200, "application/xml".to_owned(), String::new(), Vec::new());
+        }
+        (404, "text/plain".to_owned(), String::new(), Vec::new())
+    })
+    .await?;
+    *server_holder.lock().unwrap_or_else(|e| e.into_inner()) = base_url.clone();
+
+    let client = contactscraft_sync::build_sync_http_client();
+    let init = start_nextcloud_login_flow(&client, &base_url, "ContactsCraft/test").await?;
+    assert!(init.login_url.contains("/login/v2/flow/abc"));
+
+    let creds = poll_nextcloud_login_flow(
+        &client,
+        &init.poll_endpoint,
+        &init.poll_token,
+        Duration::from_secs(5),
+        Duration::from_millis(10),
+    )
+    .await?;
+    assert_eq!(creds.login_name, "alice");
+    assert_eq!(creds.app_password, "synthetic-nc-app-pw");
+    assert_eq!(*poll_attempts.lock().unwrap_or_else(|e| e.into_inner()), 2);
+
+    let connector = GenericCardDavConnector::new(CardDavPreset::Nextcloud, &creds.server);
+    let book_url = connector
+        .discover_addressbook(&ProviderCredentials::AppPassword {
+            apple_id: creds.login_name.clone(),
+            app_password: creds.app_password.clone(),
+        })
+        .await?;
+    assert!(
+        book_url.ends_with("/remote.php/dav/addressbooks/users/alice/contacts"),
+        "expected writable personal addressbook to be preferred, got {book_url}"
+    );
+    assert!(!connector.is_read_only().await);
+
+    revoke_nextcloud_app_password(
+        &client,
+        &creds.server,
+        &creds.login_name,
+        &creds.app_password,
+    )
+    .await?;
+    assert!(*revoked.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(())
 }

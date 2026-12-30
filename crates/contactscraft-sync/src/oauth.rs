@@ -57,9 +57,14 @@ pub fn oauth_token_url(
                 "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
             ))
         }
-        ProviderKind::ICloud | ProviderKind::MacOs | ProviderKind::Local => Err(
-            SyncError::Unsupported("OAuth2 token endpoint is only supported for Google and M365"),
-        ),
+        ProviderKind::ICloud
+        | ProviderKind::Yahoo
+        | ProviderKind::Nextcloud
+        | ProviderKind::CardDav
+        | ProviderKind::MacOs
+        | ProviderKind::Local => Err(SyncError::Unsupported(
+            "OAuth2 token endpoint is only supported for Google and M365",
+        )),
     }
 }
 

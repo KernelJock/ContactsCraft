@@ -18,9 +18,9 @@ use contactscraft_core::{
     phone_match_keys, prune_expired_trash, purge_trash, redact_secrets, restore_from_trash,
 };
 use contactscraft_sync::{
-    GoogleConnector, HubSyncEngine, ICloudConnector, M365Connector, ProviderClient,
-    ProviderCredentials, SyncError, SyncRunParams, V1Provider, build_oauth_http_client,
-    oauth_token_url, refresh_oauth_token,
+    CardDavPreset, GenericCardDavConnector, GoogleConnector, HubSyncEngine, ICloudConnector,
+    M365Connector, ProviderClient, ProviderCredentials, SyncError, SyncRunParams, V1Provider,
+    build_oauth_http_client, oauth_token_url, refresh_oauth_token,
 };
 use contactscraft_vcard::{
     VcardVersion, parse_csv, parse_signature, parse_vcards, serialize_contact_vcard,
@@ -343,6 +343,9 @@ impl Engine {
             ProviderKind::Google => Some(BackupProvider::Google),
             ProviderKind::ICloud => Some(BackupProvider::ICloud),
             ProviderKind::M365 => Some(BackupProvider::M365),
+            ProviderKind::Yahoo => Some(BackupProvider::Yahoo),
+            ProviderKind::Nextcloud => Some(BackupProvider::Nextcloud),
+            ProviderKind::CardDav => Some(BackupProvider::CardDav),
             ProviderKind::Local => None,
         }
     }
@@ -856,7 +859,12 @@ impl Engine {
                 a.enabled
                     && matches!(
                         a.provider,
-                        ProviderKind::Google | ProviderKind::ICloud | ProviderKind::M365
+                        ProviderKind::Google
+                            | ProviderKind::ICloud
+                            | ProviderKind::M365
+                            | ProviderKind::Yahoo
+                            | ProviderKind::Nextcloud
+                            | ProviderKind::CardDav
                     )
             })
             .map(|a| a.provider.as_key().to_owned())
@@ -871,14 +879,51 @@ impl Engine {
                 let default_client: Option<Arc<dyn ProviderClient>> = match acc.provider {
                     ProviderKind::Google => Some(Arc::new(GoogleConnector::default())),
                     ProviderKind::ICloud => {
-                        let connector = std::env::var("CONTACTSCRAFT_CARDDAV_BASE_URL")
-                            .ok()
-                            .map(|url| url.trim().to_owned())
-                            .filter(|url| !url.is_empty())
+                        let connector = acc
+                            .server_url
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                std::env::var("CONTACTSCRAFT_CARDDAV_BASE_URL")
+                                    .ok()
+                                    .map(|url| url.trim().to_owned())
+                                    .filter(|url| !url.is_empty())
+                            })
                             .map_or_else(ICloudConnector::default, |url| {
                                 ICloudConnector::new(&url)
                             });
                         Some(Arc::new(connector))
+                    }
+                    ProviderKind::Yahoo => {
+                        let url = acc
+                            .server_url
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| CardDavPreset::Yahoo.default_base_url());
+                        Some(Arc::new(GenericCardDavConnector::new(
+                            CardDavPreset::Yahoo,
+                            url,
+                        )))
+                    }
+                    ProviderKind::Nextcloud => {
+                        let url = acc.server_url.as_deref().map(str::trim).unwrap_or_default();
+                        Some(Arc::new(GenericCardDavConnector::new(
+                            CardDavPreset::Nextcloud,
+                            url,
+                        )))
+                    }
+                    ProviderKind::CardDav => {
+                        let preset = CardDavPreset::from_slug(acc.carddav_preset.as_deref());
+                        let url = acc
+                            .server_url
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| preset.default_base_url());
+                        Some(Arc::new(GenericCardDavConnector::new(preset, url)))
                     }
                     ProviderKind::M365 => Some(Arc::new(M365Connector::default())),
                     ProviderKind::MacOs => {
@@ -1888,7 +1933,12 @@ impl Engine {
         }
         if matches!(
             account.provider,
-            ProviderKind::Google | ProviderKind::ICloud | ProviderKind::M365
+            ProviderKind::Google
+                | ProviderKind::ICloud
+                | ProviderKind::M365
+                | ProviderKind::Yahoo
+                | ProviderKind::Nextcloud
+                | ProviderKind::CardDav
         ) {
             let count = self
                 .workspace
@@ -2476,6 +2526,9 @@ fn provider_display_label(provider: ProviderKind) -> &'static str {
         ProviderKind::Google => "Google Contacts",
         ProviderKind::ICloud => "Apple iCloud",
         ProviderKind::M365 => "Microsoft 365",
+        ProviderKind::Yahoo => "Yahoo",
+        ProviderKind::Nextcloud => "Nextcloud",
+        ProviderKind::CardDav => "Other Email / Server",
         ProviderKind::MacOs => "Local macOS Contacts",
         ProviderKind::Local => "Local",
     }

@@ -43,11 +43,14 @@ pub struct HubSyncEngine {
 
 const fn provider_priority(provider: ProviderKind) -> u8 {
     match provider {
-        ProviderKind::Local => 5,
-        ProviderKind::ICloud => 4,
-        ProviderKind::MacOs => 3,
-        ProviderKind::Google => 2,
-        ProviderKind::M365 => 1,
+        ProviderKind::Local => 8,
+        ProviderKind::ICloud => 7,
+        ProviderKind::MacOs => 6,
+        ProviderKind::Google => 5,
+        ProviderKind::M365 => 4,
+        ProviderKind::Yahoo => 3,
+        ProviderKind::Nextcloud => 2,
+        ProviderKind::CardDav => 1,
     }
 }
 
@@ -290,6 +293,9 @@ const fn group_provider_for(provider: ProviderKind) -> GroupProviderKind {
         ProviderKind::Google => GroupProviderKind::Google,
         ProviderKind::ICloud => GroupProviderKind::ICloud,
         ProviderKind::M365 => GroupProviderKind::M365,
+        ProviderKind::Yahoo => GroupProviderKind::Yahoo,
+        ProviderKind::Nextcloud => GroupProviderKind::Nextcloud,
+        ProviderKind::CardDav => GroupProviderKind::CardDav,
         ProviderKind::MacOs => GroupProviderKind::MacOs,
         ProviderKind::Local => GroupProviderKind::Local,
     }

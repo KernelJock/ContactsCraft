@@ -358,6 +358,14 @@ pub enum HostAction {
         client_secret: Option<String>,
         tenant_id: Option<String>,
     },
+    StartNextcloudLogin {
+        account_id: String,
+        server_url: String,
+    },
+    RevokeNextcloudAndRemove {
+        account_id: String,
+        server_url: String,
+    },
     PickImportFile,
     PickExportFile {
         format: ExportFormat,
@@ -788,11 +796,14 @@ pub struct AccountDraft {
     pub id: String,
     pub name: String,
     pub provider: ProviderKind,
+    pub step: u8,
     pub sync_direction: SyncDirection,
     pub account_profile: AccountProfile,
     pub auto_sync_minutes: u32,
     pub apple_id: String,
     pub app_password: String,
+    pub carddav_preset: String,
+    pub carddav_server_url: String,
     pub oauth_client_id: String,
     pub oauth_client_secret: String,
     pub oauth_tenant_id: String,
@@ -809,6 +820,9 @@ impl AccountDraft {
             ProviderKind::Google => "Google Contacts",
             ProviderKind::M365 => "Microsoft 365",
             ProviderKind::ICloud => "Apple iCloud",
+            ProviderKind::Yahoo => "Yahoo Contacts",
+            ProviderKind::Nextcloud => "Nextcloud",
+            ProviderKind::CardDav => "CardDAV Server",
             ProviderKind::MacOs => "Local macOS Contacts",
             ProviderKind::Local => "Local Hub",
         }
@@ -910,6 +924,9 @@ impl AccountDraft {
                 "Google Contacts"
                     | "Microsoft 365"
                     | "Apple iCloud"
+                    | "Yahoo Contacts"
+                    | "Nextcloud"
+                    | "CardDAV Server"
                     | "Local macOS Contacts"
                     | "Local Hub"
             );
@@ -925,6 +942,27 @@ impl AccountDraft {
                 .is_some_and(|d| self.oauth_client_id.trim() == d);
         if client_id_is_default {
             self.oauth_client_id = Self::env_oauth_client_id(provider).unwrap_or_default();
+        }
+        if provider == ProviderKind::Nextcloud {
+            let cur_url = self.carddav_server_url.trim();
+            if matches!(
+                cur_url,
+                "https://carddav.fastmail.com"
+                    | "https://contacts.infomaniak.com"
+                    | "https://dav.mailbox.org"
+                    | "https://posteo.de:8843"
+            ) {
+                self.carddav_server_url.clear();
+            }
+        } else if provider == ProviderKind::CardDav && self.carddav_server_url.trim().is_empty() {
+            self.carddav_server_url = match self.carddav_preset.as_str() {
+                "fastmail" => "https://carddav.fastmail.com",
+                "infomaniak" => "https://contacts.infomaniak.com",
+                "mailbox_org" => "https://dav.mailbox.org",
+                "posteo" => "https://posteo.de:8843",
+                _ => "",
+            }
+            .to_owned();
         }
         if provider == ProviderKind::M365
             && (self.oauth_tenant_id.trim().is_empty() || self.oauth_tenant_id == "common")
@@ -949,11 +987,14 @@ impl Default for AccountDraft {
             id: String::new(),
             name: Self::default_name_for(ProviderKind::Google).to_owned(),
             provider: ProviderKind::Google,
+            step: 0,
             sync_direction: SyncDirection::TwoWay,
             account_profile: AccountProfile::All,
             auto_sync_minutes: 15,
             apple_id: String::new(),
             app_password: String::new(),
+            carddav_preset: "fastmail".to_owned(),
+            carddav_server_url: "https://carddav.fastmail.com".to_owned(),
             oauth_client_id: Self::env_oauth_client_id(ProviderKind::Google).unwrap_or_default(),
             oauth_client_secret: String::new(),
             oauth_tenant_id: Self::env_oauth_tenant_id(),

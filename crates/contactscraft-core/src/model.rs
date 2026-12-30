@@ -25,6 +25,10 @@ pub enum ProviderKind {
     #[serde(rename = "icloud", alias = "i_cloud")]
     ICloud,
     M365,
+    Yahoo,
+    Nextcloud,
+    #[serde(rename = "carddav", alias = "card_dav")]
+    CardDav,
     #[serde(rename = "macos", alias = "mac_os")]
     MacOs,
     Local,
@@ -38,6 +42,9 @@ impl ProviderKind {
             Self::Google => "google",
             Self::ICloud => "icloud",
             Self::M365 => "m365",
+            Self::Yahoo => "yahoo",
+            Self::Nextcloud => "nextcloud",
+            Self::CardDav => "carddav",
             Self::MacOs => "macos",
             Self::Local => "local",
         }
@@ -56,6 +63,10 @@ pub enum GroupProviderKind {
     ICloud,
     Google,
     M365,
+    Yahoo,
+    Nextcloud,
+    #[serde(rename = "carddav", alias = "card_dav")]
+    CardDav,
     Local,
 }
 
@@ -79,6 +90,10 @@ pub enum BackupProvider {
     ICloud,
     Google,
     M365,
+    Yahoo,
+    Nextcloud,
+    #[serde(rename = "carddav", alias = "card_dav")]
+    CardDav,
     Unified,
 }
 
@@ -91,6 +106,9 @@ impl BackupProvider {
             Self::ICloud => "icloud",
             Self::Google => "google",
             Self::M365 => "m365",
+            Self::Yahoo => "yahoo",
+            Self::Nextcloud => "nextcloud",
+            Self::CardDav => "carddav",
             Self::Unified => "unified",
         }
     }
@@ -103,6 +121,9 @@ impl BackupProvider {
             "icloud" => Some(Self::ICloud),
             "google" => Some(Self::Google),
             "m365" => Some(Self::M365),
+            "yahoo" => Some(Self::Yahoo),
+            "nextcloud" => Some(Self::Nextcloud),
+            "carddav" => Some(Self::CardDav),
             "unified" => Some(Self::Unified),
             _ => None,
         }
@@ -110,12 +131,15 @@ impl BackupProvider {
 
     /// All supported backup partitions.
     #[must_use]
-    pub const fn all() -> [Self; 5] {
+    pub const fn all() -> [Self; 8] {
         [
             Self::MacOs,
             Self::ICloud,
             Self::Google,
             Self::M365,
+            Self::Yahoo,
+            Self::Nextcloud,
+            Self::CardDav,
             Self::Unified,
         ]
     }
@@ -673,6 +697,10 @@ pub struct AccountConfig {
     pub scoped_groups: Vec<String>,
     #[serde(default)]
     pub account_email: Option<String>,
+    #[serde(default)]
+    pub server_url: Option<String>,
+    #[serde(default)]
+    pub carddav_preset: Option<String>,
     pub last_error: Option<String>,
 }
 

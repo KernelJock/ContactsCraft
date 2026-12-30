@@ -329,6 +329,8 @@ fn dry_run_plan_scoping_and_mass_delete_guard() -> Result<(), Box<dyn std::error
         account_profile: AccountProfile::Work,
         scoped_groups: vec!["WorkTeam".to_owned()],
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
 
@@ -417,6 +419,8 @@ fn ninety_day_trash_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
         account_profile: AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: None,
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     let restored = restore_from_trash(&mut tombstones, recent.id, &[push_acc], &[], now)
@@ -652,6 +656,8 @@ fn pulled_contact_with_matching_hash_is_not_pending_edited_locally()
         account_profile: AccountProfile::All,
         scoped_groups: Vec::new(),
         account_email: Some("user@example.org".to_owned()),
+        server_url: None,
+        carddav_preset: None,
         last_error: None,
     };
     let mut contact = make_contact("Synced", "Person", "synced@example.org", "+14155550111");

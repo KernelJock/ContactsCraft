@@ -11,6 +11,7 @@ pub struct CardDavResource {
     pub display_name: Option<String>,
     pub is_addressbook: bool,
     pub ctag: Option<String>,
+    pub read_only: bool,
 }
 
 /// Parsed `d:multistatus` document including optional sync-token and 404 tombstones.
@@ -69,6 +70,7 @@ pub fn parse_carddav_multistatus_full(xml_bytes: &[u8]) -> Result<CardDavMultist
         let mut display_name: Option<String> = None;
         let mut is_addressbook = false;
         let mut ctag: Option<String> = None;
+        let mut read_only = false;
 
         for prop in craft_dav::properties(response) {
             match prop.name.as_str() {
@@ -105,6 +107,17 @@ pub fn parse_carddav_multistatus_full(xml_bytes: &[u8]) -> Result<CardDavMultist
                 "d:resourcetype" if prop.elements().any(|el| el.name == "card:addressbook") => {
                     is_addressbook = true;
                 }
+                "d:current-user-privilege-set" => {
+                    let has_write = prop.elements().any(|priv_el| {
+                        priv_el.name == "d:privilege"
+                            && priv_el.elements().any(|cap| {
+                                matches!(cap.name.as_str(), "d:write" | "d:write-content" | "d:all")
+                            })
+                    });
+                    if !has_write {
+                        read_only = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -116,6 +129,7 @@ pub fn parse_carddav_multistatus_full(xml_bytes: &[u8]) -> Result<CardDavMultist
             display_name,
             is_addressbook,
             ctag,
+            read_only,
         });
     }
 
