@@ -102,24 +102,24 @@ fn render_search_cluster(
             {
                 state.search_query.clear();
             }
-            let shortcut_hint = if cfg!(target_os = "macos") {
-                "Cmd+K"
+            let (shortcut_hint, shortcut_tip) = if cfg!(target_os = "macos") {
+                ("⌘K", "Command Palette (⌘K)")
             } else {
-                "Ctrl+K"
+                ("Ctrl+K", "Command Palette (Ctrl+K)")
             };
             if ui
                 .add(
                     egui::Button::new(
                         RichText::new(shortcut_hint)
-                            .font(semibold_font(10.0))
+                            .font(semibold_font(10.5))
                             .color(palette.text_muted),
                     )
                     .fill(palette.raised)
                     .stroke(Stroke::new(1.0, palette.border))
                     .corner_radius(CornerRadius::same(5))
-                    .min_size(Vec2::new(42.0, 20.0)),
+                    .min_size(Vec2::new(36.0, 20.0)),
                 )
-                .on_hover_text("Command Palette (Cmd+K)")
+                .on_hover_text(shortcut_tip)
                 .clicked()
             {
                 out.open_modal = Some(ActiveModal::CommandPalette);
@@ -181,27 +181,49 @@ fn render_right_actions(
     render_sync_buttons(ui, state, compact_header, catalog, palette, out);
     render_data_menus(ui, state, compact_header, catalog, palette, out);
 
-    if state.can_undo || state.can_redo {
-        if ui
-            .add_enabled(state.can_redo, egui::Button::new("↪"))
-            .on_hover_text(state.redo_label.as_deref().map_or_else(
-                || "Redo (Cmd+Shift+Z)".to_owned(),
-                |l| format!("Redo: {l} (Cmd+Shift+Z)"),
-            ))
-            .clicked()
-        {
-            out.commands.push(Command::Redo);
-        }
-        if ui
-            .add_enabled(state.can_undo, egui::Button::new("↩"))
-            .on_hover_text(state.undo_label.as_deref().map_or_else(
-                || "Undo (Cmd+Z)".to_owned(),
-                |l| format!("Undo: {l} (Cmd+Z)"),
-            ))
-            .clicked()
-        {
-            out.commands.push(Command::Undo);
-        }
+    if ui
+        .add_enabled(state.can_redo, egui::Button::new("↪"))
+        .on_hover_text(state.redo_label.as_deref().map_or_else(
+            || {
+                if cfg!(target_os = "macos") {
+                    "Redo (⌘⇧Z)".to_owned()
+                } else {
+                    "Redo (Ctrl+Shift+Z)".to_owned()
+                }
+            },
+            |l| {
+                if cfg!(target_os = "macos") {
+                    format!("Redo: {l} (⌘⇧Z)")
+                } else {
+                    format!("Redo: {l} (Ctrl+Shift+Z)")
+                }
+            },
+        ))
+        .clicked()
+    {
+        out.commands.push(Command::Redo);
+    }
+    if ui
+        .add_enabled(state.can_undo, egui::Button::new("↩"))
+        .on_hover_text(state.undo_label.as_deref().map_or_else(
+            || {
+                if cfg!(target_os = "macos") {
+                    "Undo (⌘Z)".to_owned()
+                } else {
+                    "Undo (Ctrl+Z)".to_owned()
+                }
+            },
+            |l| {
+                if cfg!(target_os = "macos") {
+                    format!("Undo: {l} (⌘Z)")
+                } else {
+                    format!("Undo: {l} (Ctrl+Z)")
+                }
+            },
+        ))
+        .clicked()
+    {
+        out.commands.push(Command::Undo);
     }
 
     if !state.duplicates.is_empty() {

@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::avatar::{AvatarCache, paint_avatar};
 use crate::i18n::Catalog;
 use crate::icons::{
-    paint_app_logo, paint_filter_chevron, paint_provider_icon, paint_provider_icon_in_rect,
-    paint_star_button, provider_kind_from_key,
+    UiIcon, paint_app_logo, paint_filter_chevron, paint_provider_icon, paint_provider_icon_in_rect,
+    paint_star_button, paint_ui_icon_in_rect, provider_kind_from_key,
 };
 use crate::sidebar::contact_source_keys;
 use crate::state::{
@@ -27,7 +27,7 @@ use crate::state::{
     maps_url, tel_url,
 };
 use crate::theme::{
-    NameFormat, RowDensity, ThemePalette, card_frame, pill_badge, primary_button,
+    NameFormat, RowDensity, ThemePalette, card_frame, medium_font, pill_badge, primary_button,
     provider_badge_style, semibold_font,
 };
 
@@ -676,13 +676,13 @@ fn render_az_rail(ui: &mut Ui, state: &mut UiState, palette: &ThemePalette) {
             ui.spacing_mut().button_padding = Vec2::ZERO;
             let item_h = ((ui.available_height() - 4.0) / 28.0).clamp(11.0, 22.0);
             ui.spacing_mut().interact_size = Vec2::new(18.0, item_h);
-            let font_size = (item_h * 0.56).clamp(8.5, 10.5);
+            let font_size = (item_h * 0.60).clamp(9.5, 11.0);
             ui.vertical_centered(|ui| {
                 let all_active = state.letter_filter.is_none();
                 let all_color = if all_active {
                     palette.accent_text
                 } else {
-                    palette.text_muted
+                    palette.text.gamma_multiply(0.75)
                 };
                 if ui
                     .add_sized(
@@ -704,20 +704,34 @@ fn render_az_rail(ui: &mut Ui, state: &mut UiState, palette: &ThemePalette) {
                     let fg = if active {
                         palette.on_accent
                     } else {
-                        palette.text_muted
+                        palette.text.gamma_multiply(0.75)
                     };
                     let fill = if active {
                         palette.accent
                     } else {
                         Color32::TRANSPARENT
                     };
+                    let font = if active {
+                        semibold_font(font_size)
+                    } else {
+                        medium_font(font_size)
+                    };
                     let resp = ui.add_sized(
                         [18.0, item_h],
-                        egui::Button::new(RichText::new(ch.to_string()).size(font_size).color(fg))
+                        egui::Button::new(RichText::new(ch.to_string()).font(font).color(fg))
                             .fill(fill)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(4)),
                     );
+                    if !active && resp.hovered() {
+                        ui.painter().text(
+                            resp.rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            ch.to_string(),
+                            medium_font(font_size),
+                            palette.text,
+                        );
+                    }
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(
                             egui::Role::Button,
@@ -1668,8 +1682,8 @@ fn render_cell(
         30.0
     } else if has_quick_hover {
         match col {
-            ColumnId::Email | ColumnId::Phone => 84.0,
-            ColumnId::Address => 48.0,
+            ColumnId::Email | ColumnId::Phone => 54.0,
+            ColumnId::Address => 30.0,
             _ => 0.0,
         }
     } else {
@@ -1712,7 +1726,15 @@ fn render_cell(
             } else {
                 palette.text
             };
-            let display = if is_empty { "—" } else { val };
+            let formatted_phone;
+            let display = if is_empty {
+                "—"
+            } else if col == ColumnId::Phone {
+                formatted_phone = format_phone_display(val);
+                formatted_phone.as_str()
+            } else {
+                val
+            };
             let text_w = (inner_rect.width() - reserve_right_w).max(32.0);
             cell_ui.allocate_ui(Vec2::new(text_w, inner_rect.height()), |ui| {
                 ui.add(
@@ -1723,49 +1745,36 @@ fn render_cell(
             });
             if has_quick_hover {
                 cell_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     match col {
                         ColumnId::Email => {
-                            if ui
-                                .small_button("Copy")
-                                .on_hover_text("Copy email")
-                                .clicked()
-                            {
+                            if table_icon_action_button(ui, UiIcon::Copy, "Copy email", palette) {
                                 out.copy_text = Some(("Email".to_owned(), val.to_owned()));
                                 action_clicked = true;
                             }
-                            if ui
-                                .small_button("Mail")
-                                .on_hover_text("Compose email")
-                                .clicked()
+                            if table_icon_action_button(ui, UiIcon::Mail, "Compose email", palette)
                             {
                                 out.open_url = Some(mailto_url(val));
                                 action_clicked = true;
                             }
                         }
                         ColumnId::Phone => {
-                            if ui
-                                .small_button("Copy")
-                                .on_hover_text("Copy phone")
-                                .clicked()
-                            {
+                            if table_icon_action_button(ui, UiIcon::Copy, "Copy phone", palette) {
                                 out.copy_text = Some(("Phone".to_owned(), val.to_owned()));
                                 action_clicked = true;
                             }
-                            if ui
-                                .small_button("Call")
-                                .on_hover_text("Call phone")
-                                .clicked()
-                            {
+                            if table_icon_action_button(ui, UiIcon::Phone, "Call phone", palette) {
                                 out.open_url = Some(tel_url(val));
                                 action_clicked = true;
                             }
                         }
                         ColumnId::Address
-                            if ui
-                                .small_button("Maps")
-                                .on_hover_text("Open address in Maps")
-                                .clicked() =>
+                            if table_icon_action_button(
+                                ui,
+                                UiIcon::MapPin,
+                                "Open address in Maps",
+                                palette,
+                            ) =>
                         {
                             out.open_url = Some(maps_url(val));
                             action_clicked = true;
@@ -2114,4 +2123,44 @@ fn render_groups_cell(
             pill_badge(ui, name, palette.text, palette.control, palette.border);
         }
     }
+}
+
+fn table_icon_action_button(
+    ui: &mut Ui,
+    icon: UiIcon,
+    tooltip: &str,
+    palette: &ThemePalette,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), palette.hover);
+    }
+    let fg = if resp.hovered() {
+        palette.text
+    } else {
+        palette.text_muted
+    };
+    paint_ui_icon_in_rect(ui, rect.shrink(4.0), icon, fg);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    resp.on_hover_text(tooltip).clicked()
+}
+
+fn format_phone_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 10 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return format!(
+            "({}) {}-{}",
+            &trimmed[0..3],
+            &trimmed[3..6],
+            &trimmed[6..10]
+        );
+    }
+    if let Some(rest) = trimmed.strip_prefix("+1")
+        && rest.len() == 10
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("+1 ({}) {}-{}", &rest[0..3], &rest[3..6], &rest[6..10]);
+    }
+    trimmed.to_owned()
 }

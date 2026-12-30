@@ -191,6 +191,11 @@ impl ContactsCraftApp {
         } else {
             ToastTone::Info
         };
+        if matches!(tone, ToastTone::Success | ToastTone::Error) {
+            self.state
+                .toasts
+                .retain(|t| !(t.tone == ToastTone::Info && t.message.ends_with("...")));
+        }
         if self
             .state
             .toasts
@@ -664,7 +669,7 @@ impl ContactsCraftApp {
             if self.state.inline_edit.is_some() {
                 self.state.inline_edit = None;
             } else if self.state.active_modal != ActiveModal::None {
-                self.state.active_modal = ActiveModal::None;
+                self.dismiss_active_modal();
             } else if self.state.inspector.is_some() {
                 if self.inspector_is_dirty() && !self.state.inspector_discard_confirm {
                     self.state.inspector_discard_confirm = true;
@@ -756,8 +761,8 @@ impl ContactsCraftApp {
                     }
                     let status_resp = ui.label(
                         RichText::new(self.state.live_status.to_ascii_uppercase())
-                            .font(crate::theme::semibold_font(10.0))
-                            .color(palette.text_muted),
+                            .font(crate::theme::semibold_font(11.0))
+                            .color(palette.text.gamma_multiply(0.82)),
                     );
                     status_resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -776,8 +781,8 @@ impl ContactsCraftApp {
                                 )
                                 .to_ascii_uppercase(),
                             )
-                            .font(crate::theme::semibold_font(10.0))
-                            .color(palette.text_muted),
+                            .font(crate::theme::semibold_font(11.0))
+                            .color(palette.text.gamma_multiply(0.82)),
                         );
                     });
                 });
@@ -1011,16 +1016,20 @@ impl ContactsCraftApp {
             self.open_modal(m);
         }
         if modal_out.close {
-            if matches!(self.state.active_modal, ActiveModal::SupportPrompt(_)) {
-                self.state.last_seen_version = env!("CARGO_PKG_VERSION").to_owned();
-            }
-            self.state.active_modal = ActiveModal::None;
+            self.dismiss_active_modal();
         }
         self.pending_host_actions.extend(modal_out.host_actions);
         self.run_command_list(modal_out.commands);
 
         // Bottom-right ArtCraft-style toast notifications.
         self.render_toasts(&ctx, &palette);
+    }
+
+    fn dismiss_active_modal(&mut self) {
+        if matches!(self.state.active_modal, ActiveModal::SupportPrompt(_)) {
+            self.state.last_seen_version = env!("CARGO_PKG_VERSION").to_owned();
+        }
+        self.state.active_modal = ActiveModal::None;
     }
 }
 

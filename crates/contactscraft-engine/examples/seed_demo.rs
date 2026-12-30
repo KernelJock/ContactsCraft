@@ -24,6 +24,7 @@ struct DemoArgs {
     db: PathBuf,
     backup_dir: PathBuf,
     with_carddav: bool,
+    with_solid_avatars: bool,
     reset: bool,
 }
 
@@ -31,6 +32,7 @@ fn parse_args() -> DemoArgs {
     let mut db = PathBuf::from("/tmp/cc-demo/hub.sqlite");
     let mut backup_dir = PathBuf::from("/tmp/cc-demo/backups");
     let mut with_carddav = false;
+    let mut with_solid_avatars = false;
     let mut reset = false;
 
     let mut iter = std::env::args().skip(1);
@@ -47,6 +49,7 @@ fn parse_args() -> DemoArgs {
                 }
             }
             "--with-carddav" => with_carddav = true,
+            "--with-solid-avatars" => with_solid_avatars = true,
             "--reset" => reset = true,
             _ => {}
         }
@@ -55,6 +58,7 @@ fn parse_args() -> DemoArgs {
         db,
         backup_dir,
         with_carddav,
+        with_solid_avatars,
         reset,
     }
 }
@@ -510,7 +514,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let g_family = create_group(&mut engine, "Family")?;
 
     let ids = seed_contacts(&mut engine, g_lead, g_design, g_family)?;
-    attach_demo_avatars(&mut engine, &ids)?;
+    if args.with_solid_avatars {
+        attach_demo_avatars(&mut engine, &ids)?;
+    }
 
     if let Some(&first_id) = ids.first()
         && let CommandOutput::Contact(mut elena) =

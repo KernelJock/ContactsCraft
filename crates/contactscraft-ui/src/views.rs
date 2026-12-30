@@ -173,15 +173,15 @@ pub fn render_sync_sources(
                         state.wizard_step = 0;
                         out.open_modal = Some(ActiveModal::FirstRunWizard);
                     }
-                    if !state.accounts.is_empty() {
-                        if state.sync_running {
-                            render_syncing_pill(ui, "Syncing...", palette);
-                        } else if ui.button("Sync All").clicked() {
-                            out.host_actions.push(HostAction::TriggerSync {
-                                provider: None,
-                                force: false,
-                            });
-                        }
+                    if !state.accounts.is_empty()
+                        && ui
+                            .add_enabled(!state.sync_running, egui::Button::new("Sync All"))
+                            .clicked()
+                    {
+                        out.host_actions.push(HostAction::TriggerSync {
+                            provider: None,
+                            force: false,
+                        });
                     }
                 });
             });
@@ -482,7 +482,24 @@ fn render_account_card(
                             }
                         }
                     } else {
-                        ui.label(RichText::new(&acc.name).font(semibold_font(14.0)));
+                        let heading = match acc.account_email.as_deref().map(str::trim) {
+                            Some(email)
+                                if !email.is_empty()
+                                    && acc
+                                        .name
+                                        .to_ascii_lowercase()
+                                        .contains(&email.to_ascii_lowercase()) =>
+                            {
+                                match acc.provider {
+                                    ProviderKind::Google => "Google Contacts",
+                                    ProviderKind::M365 => "Microsoft 365",
+                                    ProviderKind::ICloud => "Apple iCloud",
+                                    _ => acc.name.as_str(),
+                                }
+                            }
+                            _ => acc.name.as_str(),
+                        };
+                        ui.label(RichText::new(heading).font(semibold_font(14.0)));
                     }
                     if card_syncing {
                         render_syncing_pill(ui, "Syncing...", palette);
@@ -588,9 +605,7 @@ fn render_account_card(
                     }
                 });
 
-                if card_syncing {
-                    render_syncing_pill(ui, "Syncing...", palette);
-                } else if acc.provider != ProviderKind::MacOs && !is_connected {
+                if acc.provider != ProviderKind::MacOs && !is_connected {
                     if primary_button(ui, "Sign in", palette).clicked() {
                         out.open_modal = Some(ActiveModal::EditCredentials(acc.id.clone()));
                     }

@@ -283,6 +283,12 @@ pub enum UiIcon {
     Upload,
     ChevronRight,
     ChevronDown,
+    Heart,
+    Star,
+    Mail,
+    Phone,
+    Copy,
+    MapPin,
 }
 
 /// Paint the V1 ContactsCraft app emblem (indigo rounded square, white address book with lavender tabs, and sky-blue sync badge).
@@ -769,6 +775,97 @@ fn paint_action_ui_icon(
         UiIcon::ChevronDown => {
             p.add(Shape::line(
                 vec![pt(0.24, 0.38), pt(0.50, 0.66), pt(0.76, 0.38)],
+                stroke,
+            ));
+        }
+        UiIcon::Heart => {
+            let lobe_r = s * 0.21;
+            p.circle_filled(pt(0.34, 0.36), lobe_r, color);
+            p.circle_filled(pt(0.66, 0.36), lobe_r, color);
+            p.add(Shape::convex_polygon(
+                vec![
+                    pt(0.165, 0.47),
+                    pt(0.50, 0.30),
+                    pt(0.835, 0.47),
+                    pt(0.50, 0.84),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        UiIcon::Star => {
+            let c = rect.center();
+            let outer_r = s * 0.42;
+            let inner_r = outer_r * 0.44;
+            let points: Vec<Pos2> = (0..10)
+                .map(|i| {
+                    let angle = -PI * 0.5 + (i as f32) * (PI / 5.0);
+                    let r = if i % 2 == 0 { outer_r } else { inner_r };
+                    pos2(c.x + angle.cos() * r, c.y + angle.sin() * r)
+                })
+                .collect();
+            p.add(Shape::closed_line(points, stroke));
+        }
+        UiIcon::Mail => {
+            let env = Rect::from_min_max(pt(0.14, 0.24), pt(0.86, 0.76));
+            p.rect_stroke(env, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            p.add(Shape::line(
+                vec![pt(0.16, 0.28), pt(0.50, 0.54), pt(0.84, 0.28)],
+                stroke,
+            ));
+        }
+        UiIcon::Phone => {
+            p.add(Shape::line(
+                vec![
+                    pt(0.30, 0.16),
+                    pt(0.42, 0.28),
+                    pt(0.34, 0.40),
+                    pt(0.60, 0.66),
+                    pt(0.72, 0.58),
+                    pt(0.84, 0.70),
+                    pt(0.74, 0.84),
+                    pt(0.56, 0.80),
+                    pt(0.20, 0.44),
+                    pt(0.16, 0.26),
+                    pt(0.30, 0.16),
+                ],
+                stroke,
+            ));
+        }
+        UiIcon::Copy => {
+            let front = Rect::from_min_max(pt(0.34, 0.34), pt(0.84, 0.84));
+            p.rect_stroke(
+                front,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.add(Shape::line(
+                vec![
+                    pt(0.34, 0.66),
+                    pt(0.16, 0.66),
+                    pt(0.16, 0.16),
+                    pt(0.66, 0.16),
+                    pt(0.66, 0.34),
+                ],
+                stroke,
+            ));
+        }
+        UiIcon::MapPin => {
+            let center = pt(0.50, 0.38);
+            p.circle_stroke(center, s * 0.11, stroke);
+            p.add(Shape::line(
+                vec![
+                    pt(0.50, 0.84),
+                    pt(0.28, 0.56),
+                    pt(0.24, 0.38),
+                    pt(0.31, 0.22),
+                    pt(0.50, 0.15),
+                    pt(0.69, 0.22),
+                    pt(0.76, 0.38),
+                    pt(0.72, 0.56),
+                    pt(0.50, 0.84),
+                ],
                 stroke,
             ));
         }

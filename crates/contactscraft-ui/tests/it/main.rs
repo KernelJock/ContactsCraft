@@ -1000,12 +1000,41 @@ fn last_seen_version_roundtrips_through_prefs() {
     assert_eq!(restored.ui_state().last_seen_version, "0.3.0");
 
     let ctx = Context::default();
-    for reason in [
-        contactscraft_ui::SupportPromptReason::FirstInstall,
-        contactscraft_ui::SupportPromptReason::AppUpdated,
-        contactscraft_ui::SupportPromptReason::Manual,
-    ] {
-        restored.open_modal(ActiveModal::SupportPrompt(reason));
-        render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        restored.ui_state_mut().theme_mode = mode;
+        for reason in [
+            contactscraft_ui::SupportPromptReason::FirstInstall,
+            contactscraft_ui::SupportPromptReason::AppUpdated,
+            contactscraft_ui::SupportPromptReason::Manual,
+        ] {
+            restored.open_modal(ActiveModal::SupportPrompt(reason));
+            render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+        }
     }
+
+    // Escape closes the support prompt and stamps last_seen_version.
+    restored.ui_state_mut().last_seen_version.clear();
+    restored.open_modal(ActiveModal::SupportPrompt(
+        contactscraft_ui::SupportPromptReason::FirstInstall,
+    ));
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1240.0, 780.0))),
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..RawInput::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        restored.render(ui);
+    });
+    out.textures_delta.clear();
+    assert_eq!(restored.ui_state().active_modal, ActiveModal::None);
+    assert_eq!(
+        restored.ui_state().last_seen_version,
+        env!("CARGO_PKG_VERSION")
+    );
 }

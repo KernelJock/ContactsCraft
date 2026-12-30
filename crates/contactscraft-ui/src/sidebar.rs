@@ -78,8 +78,8 @@ fn render_brand_header(ui: &mut Ui, catalog: &Catalog, palette: &ThemePalette) {
 fn section_kicker(ui: &mut Ui, title: &str, palette: &ThemePalette) {
     ui.label(
         RichText::new(title)
-            .font(FontId::proportional(11.5))
-            .color(palette.text_muted),
+            .font(semibold_font(11.0))
+            .color(palette.text.gamma_multiply(0.76)),
     );
     ui.add_space(4.0);
 }
@@ -114,11 +114,11 @@ fn collapsible_section_header(
             egui::pos2(icon_rect.right() + 4.0, hdr_rect.center().y),
             Align2::LEFT_CENTER,
             title,
-            FontId::proportional(11.5),
+            semibold_font(11.0),
             if hdr_resp.hovered() {
                 palette.text
             } else {
-                palette.text_muted
+                palette.text.gamma_multiply(0.76)
             },
         );
         hdr_resp.widget_info(|| {
@@ -525,12 +525,22 @@ fn render_sources_section(
     for acc in &state.accounts {
         let src = &acc.id;
         let count = sources.get(src).copied().unwrap_or(0);
-        let is_generic = matches!(
+        let is_auto_named = matches!(
             acc.name.trim(),
             "Google Contacts" | "Microsoft 365" | "Apple iCloud"
-        );
+        ) || acc
+            .account_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|email| {
+                let name = acc.name.trim();
+                name.eq_ignore_ascii_case(&format!("Google ({email})"))
+                    || name.eq_ignore_ascii_case(&format!("Microsoft 365 ({email})"))
+                    || name.eq_ignore_ascii_case(&format!("Apple iCloud ({email})"))
+            });
         let display_name = match acc.account_email.as_deref().map(str::trim) {
-            Some(email) if !email.is_empty() && is_generic => email,
+            Some(email) if !email.is_empty() && is_auto_named => email,
             _ => acc.name.as_str(),
         };
         let hover_text = match acc.account_email.as_deref().map(str::trim) {
