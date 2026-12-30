@@ -6,7 +6,7 @@ ContactsCraft is a strictly local-first pure-Rust desktop application and CLI. I
 
 - **Credential Storage (OS Keychain First):** OAuth refresh tokens, access tokens, and CardDAV app-specific passwords are stored in your operating system's native secret store via the Rust `keyring` crate (**macOS Keychain**, **Windows Credential Manager**, or **Linux Secret Service**). Legacy `credentials.json` files are migrated automatically on launch. On headless systems without an OS secret service, ContactsCraft falls back to an atomic, cross-process-locked owner-only (`0600`) file.
 - **Local Contact Database:** Canonical contacts, groups, sync baselines, 90-day Trash tombstones, and redacted activity logs are stored locally in a WAL-mode SQLite database (`rusqlite` bundled SQLite `>= 3.54.1`) with owner-only (`0600`) file permissions on Unix.
-- **Automatic Local Backups:** Pre-sync, pre-merge, and pre-bulk-edit `.vcf` snapshots stay strictly on your local disk under your user application data directory.
+- **Automatic Local Backups & Logs:** Pre-sync, pre-merge, and pre-bulk-edit `.vcf` snapshots and rotating runtime logs stay strictly on your local disk under your user application data directory, with owner-only permissions on Unix (`0700` directories, `0600` files).
 - **Sandboxed MCP Automation:** `contactscraft-cli mcp` refuses to start unless both `--automation-read-root` and `--automation-write-root` are explicitly supplied, and rejects any file access outside those roots.
 
 ---
@@ -21,7 +21,8 @@ ContactsCraft is a strictly local-first pure-Rust desktop application and CLI. I
 ### Trust Boundaries & Mitigations
 | Boundary | Risk | Mitigation |
 | :--- | :--- | :--- |
-| **Local Disk / Multi-User Host** | Another local user or process reads stored tokens or contacts. | Tokens live in OS Keychain / Credential Manager / Secret Service (never inside SQLite or logs). SQLite DB and fallback credential files enforce `0600` permissions on Unix. |
+| **Local Disk / Multi-User Host** | Another local user or process reads stored tokens, contacts, backups, or logs. | Tokens live in OS Keychain / Credential Manager / Secret Service (never inside SQLite or logs). Data/backup/log directories enforce `0700`, and SQLite DB, `.vcf` snapshots, runtime logs, and fallback credential files enforce `0600` permissions on Unix. |
+| **Remote Transport (CardDAV / Nextcloud)** | Accidental plaintext HTTP sending Basic Auth credentials or app passwords over a network. | Remote CardDAV and Nextcloud URLs require `https://` (`rustls`). Plaintext `http://` is permitted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`) during local testing. |
 | **OAuth Loopback Callback** | Local port interception or CSRF during browser sign-in. | OAuth 2.0 Authorization Code flow with **PKCE (`S256`)**, per-request random `state` validation, ephemeral `127.0.0.1` loopback listener, and automatic shutdown after callback. |
 | **Provider Sync & Deletions** | Stale remote state, echo loops, or bulk remote wipes. | 3-way baseline sync (`etag`, `content_hash`, `avatar_hash`), single-flight cross-process SQLite lease, `MASS_DELETE_THRESHOLD` (`> 25`) guard, 90-day Trash retention, and automatic GFS `.vcf` snapshots. |
 | **Logs & Diagnostics** | Sensitive tokens or personal details leaked in Activity Log or exported diagnostics. | All Activity Log field diffs and diagnostics exports are redacted before persistence/export; tokens and secrets are never logged. |
@@ -32,7 +33,11 @@ ContactsCraft initiates outbound HTTPS (`rustls`) connections **only** to provid
 - **Google Contacts:** `https://accounts.google.com`, `https://oauth2.googleapis.com`, `https://people.googleapis.com`
 - **Microsoft 365 / Outlook.com:** `https://login.microsoftonline.com`, `https://graph.microsoft.com`
 - **Apple iCloud CardDAV:** `https://contacts.icloud.com` (and Apple-returned partition hosts `*.icloud.com`)
+- **Yahoo:** `https://carddav.address.yahoo.com`
+- **Nextcloud:** User-configured HTTPS Nextcloud server (`/index.php/login/v2`, CardDAV endpoint, and `/ocs/v2.php/core/apppassword` on disconnect)
+- **Other CardDAV Servers:** User-configured HTTPS endpoints (`carddav.fastmail.com`, `contacts.infomaniak.com`, `dav.mailbox.org`, `posteo.de:8843`, or custom HTTPS URL)
 - **Local macOS Contacts:** No network traffic — communicates locally via macOS `Contacts.framework`.
+- **Optional Update Check:** `https://api.github.com/repos/KernelJock/ContactsCraft/releases/latest` (manual trigger only via Help → About)
 
 No other outbound connections are made.
 

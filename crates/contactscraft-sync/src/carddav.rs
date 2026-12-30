@@ -352,6 +352,29 @@ fn retry_backoff(attempt: u32, base_ms: u64) -> Duration {
     Duration::from_millis(base_ms.saturating_mul(1u64 << attempt.min(4)))
 }
 
+/// Allow `https://` for any host and `http://` only for loopback dev servers.
+pub(crate) fn validate_carddav_transport_url(raw: &str) -> Result<(), SyncError> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|e| SyncError::Auth(format!("invalid server URL '{raw}': {e}")))?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or("");
+            let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+            if is_loopback {
+                Ok(())
+            } else {
+                Err(SyncError::Auth(format!(
+                    "refusing insecure http:// connection to remote host '{host}'; use https://"
+                )))
+            }
+        }
+        other => Err(SyncError::Auth(format!(
+            "unsupported server URL scheme '{other}'; use https://"
+        ))),
+    }
+}
+
 /// Pure-Rust generic RFC 6352 CardDAV connector parameterized by [`CardDavPreset`].
 #[derive(Clone)]
 pub struct GenericCardDavConnector {
@@ -494,6 +517,7 @@ impl GenericCardDavConnector {
                 self.label()
             )));
         }
+        validate_carddav_transport_url(&self.base_url)?;
         let mut candidates = Vec::with_capacity(2);
         if !self.preset.skip_well_known_discovery() {
             candidates.push(format!("{}/.well-known/carddav", self.base_url));
@@ -559,6 +583,7 @@ impl GenericCardDavConnector {
         creds: &ProviderCredentials,
     ) -> Result<String, SyncError> {
         if let Some(url) = self.addressbook_url.read().await.clone() {
+            validate_carddav_transport_url(&url)?;
             return Ok(url);
         }
         self.discover_addressbook(creds).await

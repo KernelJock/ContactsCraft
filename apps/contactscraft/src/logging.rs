@@ -26,6 +26,7 @@ impl LogWriter {
             .append(true)
             .open(&path)
             .ok();
+        set_file_owner_only(&path);
         Self {
             path,
             rotated_path,
@@ -46,6 +47,7 @@ impl LogWriter {
             .append(true)
             .open(&self.path)
             .ok();
+        set_file_owner_only(&self.path);
         self.written = 0;
     }
 
@@ -70,11 +72,31 @@ static LOGGER: OnceLock<Mutex<LogWriter>> = OnceLock::new();
 pub fn init_logging(base_dir: &Path) -> PathBuf {
     let logs_dir = base_dir.join("logs");
     let _ = fs::create_dir_all(&logs_dir);
+    set_dir_owner_only(base_dir);
+    set_dir_owner_only(&logs_dir);
     let log_path = logs_dir.join(LOG_FILE_NAME);
     let rotated_path = logs_dir.join(ROTATED_FILE_NAME);
     let _ = LOGGER.get_or_init(|| Mutex::new(LogWriter::open(log_path.clone(), rotated_path)));
     log_path
 }
+
+#[cfg(unix)]
+fn set_dir_owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn set_dir_owner_only(_path: &Path) {}
+
+#[cfg(unix)]
+fn set_file_owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_file_owner_only(_path: &Path) {}
 
 /// Append an informational log line.
 pub fn log_info(message: &str) {

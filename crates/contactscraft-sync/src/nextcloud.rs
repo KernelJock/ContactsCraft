@@ -42,7 +42,8 @@ struct RawLoginCreds {
     app_password: String,
 }
 
-/// Normalize a user-supplied Nextcloud base URL (trim trailing `/`, default to `https://`).
+/// Normalize a user-supplied Nextcloud base URL (trim trailing `/`, default to `https://`,
+/// and reject insecure `http://` for non-loopback hosts).
 pub fn normalize_nextcloud_server_url(raw: &str) -> Result<String, SyncError> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -50,11 +51,13 @@ pub fn normalize_nextcloud_server_url(raw: &str) -> Result<String, SyncError> {
             "Nextcloud server URL cannot be empty".to_owned(),
         ));
     }
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        Ok(trimmed.to_owned())
+    let normalized = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_owned()
     } else {
-        Ok(format!("https://{trimmed}"))
-    }
+        format!("https://{trimmed}")
+    };
+    crate::carddav::validate_carddav_transport_url(&normalized)?;
+    Ok(normalized)
 }
 
 /// Start Nextcloud Login Flow v2 via `POST <server>/index.php/login/v2`.

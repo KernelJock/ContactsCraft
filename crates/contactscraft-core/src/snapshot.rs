@@ -233,6 +233,8 @@ pub fn create_snapshot_dedup(
 
     let dir = settings.backup_dir.join(provider.as_dir_name());
     fs::create_dir_all(&dir).map_err(|e| CoreError::Io(e.to_string()))?;
+    set_dir_owner_only(&settings.backup_dir);
+    set_dir_owner_only(&dir);
 
     if reason == BackupReason::PreSync && newest_snapshot_bytes(&dir).as_deref() == Some(bytes) {
         return Ok(None);
@@ -247,6 +249,7 @@ pub fn create_snapshot_dedup(
     );
     let path = dir.join(&filename);
     craft_atomic::atomic_write(&path, bytes).map_err(|e| CoreError::Io(e.to_string()))?;
+    set_file_owner_only(&path);
 
     prune_partition_gfs(&dir, settings.retention_count, now)?;
 
@@ -285,6 +288,8 @@ pub fn create_snapshot(
 
     let dir = settings.backup_dir.join(provider.as_dir_name());
     fs::create_dir_all(&dir).map_err(|e| CoreError::Io(e.to_string()))?;
+    set_dir_owner_only(&settings.backup_dir);
+    set_dir_owner_only(&dir);
 
     let ts = now.format("%Y%m%d_%H%M%S_%3f");
     let filename = format!(
@@ -296,6 +301,7 @@ pub fn create_snapshot(
     let path = dir.join(&filename);
     let bytes = payload.as_bytes();
     craft_atomic::atomic_write(&path, bytes).map_err(|e| CoreError::Io(e.to_string()))?;
+    set_file_owner_only(&path);
 
     prune_partition(&dir, settings.retention_count)?;
 
@@ -371,3 +377,21 @@ pub fn load_snapshot_contacts(
         .map(|p| CanonicalContact::from_parsed(p, now))
         .collect())
 }
+
+#[cfg(unix)]
+fn set_dir_owner_only(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn set_dir_owner_only(_path: &std::path::Path) {}
+
+#[cfg(unix)]
+fn set_file_owner_only(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_file_owner_only(_path: &std::path::Path) {}

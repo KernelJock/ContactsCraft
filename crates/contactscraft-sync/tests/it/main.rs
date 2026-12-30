@@ -3664,3 +3664,30 @@ async fn nextcloud_login_flow_v2_poll_discovery_and_revoke()
     assert!(*revoked.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(())
 }
+
+#[tokio::test]
+async fn carddav_and_nextcloud_reject_remote_plaintext_http()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{
+        CardDavPreset, GenericCardDavConnector, normalize_nextcloud_server_url,
+    };
+
+    assert!(normalize_nextcloud_server_url("http://cloud.example.com").is_err());
+    assert!(normalize_nextcloud_server_url("https://cloud.example.com").is_ok());
+    assert!(normalize_nextcloud_server_url("http://127.0.0.1:8088").is_ok());
+    assert!(normalize_nextcloud_server_url("http://localhost:8088").is_ok());
+
+    let insecure =
+        GenericCardDavConnector::new(CardDavPreset::Custom, "http://contacts.example.com");
+    let creds = ProviderCredentials::AppPassword {
+        apple_id: "demo@example.com".to_owned(),
+        app_password: "synthetic-password".to_owned(),
+    };
+    let err = insecure
+        .discover_addressbook(&creds)
+        .await
+        .err()
+        .ok_or("expected remote plaintext http:// to be rejected")?;
+    assert!(err.to_string().contains("https://"));
+    Ok(())
+}
