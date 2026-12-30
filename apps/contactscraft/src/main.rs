@@ -468,6 +468,14 @@ fn main() -> ExitCode {
                 && app.ui_state().contacts.is_empty()
             {
                 app.ui_state_mut().active_modal = contactscraft_ui::ActiveModal::FirstRunWizard;
+            } else if app.ui_state().last_seen_version.is_empty() {
+                app.ui_state_mut().active_modal = contactscraft_ui::ActiveModal::SupportPrompt(
+                    contactscraft_ui::SupportPromptReason::FirstInstall,
+                );
+            } else if app.ui_state().last_seen_version != env!("CARGO_PKG_VERSION") {
+                app.ui_state_mut().active_modal = contactscraft_ui::ActiveModal::SupportPrompt(
+                    contactscraft_ui::SupportPromptReason::AppUpdated,
+                );
             }
             let bg_sync = BackgroundSyncHandle::spawn(BackgroundSyncConfig {
                 db_path,

@@ -28,6 +28,8 @@ pub struct AppPrefs {
     pub inspector_width: u32,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default)]
+    pub last_seen_version: String,
 }
 
 impl Default for AppPrefs {
@@ -49,6 +51,7 @@ impl Default for AppPrefs {
             auto_backup_before_sync: true,
             inspector_width: default_inspector_width(),
             onboarding_completed: false,
+            last_seen_version: String::new(),
         }
     }
 }

@@ -987,3 +987,25 @@ fn mass_deletion_sync_guard_opens_dry_run_modal_and_bulk_delete_warns_multi_acco
     render_at_size(&ctx, &mut app, 1240.0, 780.0);
     Ok(())
 }
+
+#[test]
+fn last_seen_version_roundtrips_through_prefs() {
+    let mut app = ContactsCraftApp::new(Engine::new());
+    app.ui_state_mut().last_seen_version = "0.3.0".to_owned();
+    let prefs = app.export_prefs();
+    assert_eq!(prefs.last_seen_version, "0.3.0");
+
+    let mut restored = ContactsCraftApp::new(Engine::new());
+    restored.apply_prefs(&prefs);
+    assert_eq!(restored.ui_state().last_seen_version, "0.3.0");
+
+    let ctx = Context::default();
+    for reason in [
+        contactscraft_ui::SupportPromptReason::FirstInstall,
+        contactscraft_ui::SupportPromptReason::AppUpdated,
+        contactscraft_ui::SupportPromptReason::Manual,
+    ] {
+        restored.open_modal(ActiveModal::SupportPrompt(reason));
+        render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+    }
+}

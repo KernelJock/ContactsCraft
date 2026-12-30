@@ -104,6 +104,7 @@ impl ContactsCraftApp {
         self.state.auto_backup_before_sync = prefs.auto_backup_before_sync;
         self.state.inspector_width = (prefs.inspector_width as f32).clamp(320.0, 680.0);
         self.state.onboarding_completed = prefs.onboarding_completed;
+        self.state.last_seen_version = prefs.last_seen_version.clone();
         let _ = self.engine.dispatch(Command::UpdateBackupSettings {
             retention_count: self.state.backup_retention_count,
             auto_backup_before_sync: self.state.auto_backup_before_sync,
@@ -145,6 +146,7 @@ impl ContactsCraftApp {
             auto_backup_before_sync: self.state.auto_backup_before_sync,
             inspector_width: self.state.inspector_width.round().clamp(320.0, 680.0) as u32,
             onboarding_completed: self.state.onboarding_completed,
+            last_seen_version: self.state.last_seen_version.clone(),
             ..AppPrefs::default()
         }
     }
@@ -1009,6 +1011,9 @@ impl ContactsCraftApp {
             self.open_modal(m);
         }
         if modal_out.close {
+            if matches!(self.state.active_modal, ActiveModal::SupportPrompt(_)) {
+                self.state.last_seen_version = env!("CARGO_PKG_VERSION").to_owned();
+            }
             self.state.active_modal = ActiveModal::None;
         }
         self.pending_host_actions.extend(modal_out.host_actions);

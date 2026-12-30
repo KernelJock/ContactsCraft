@@ -303,6 +303,16 @@ pub enum ActiveModal {
     ConflictResolution(Option<String>),
     FirstRunWizard,
     QrCode(Uuid),
+    SupportPrompt(SupportPromptReason),
+}
+
+/// Trigger reason for showing the support prompt modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SupportPromptReason {
+    #[default]
+    FirstInstall,
+    AppUpdated,
+    Manual,
 }
 
 /// Tab inside the Merge & Fix modal.
@@ -1041,6 +1051,7 @@ pub struct UiState {
     pub conflicts: Vec<SyncConflict>,
     pub conflict_field_picks: BTreeMap<String, bool>,
     pub onboarding_completed: bool,
+    pub last_seen_version: String,
     pub wizard_step: u8,
     pub wizard_initial_pull_done: bool,
     pub can_undo: bool,
@@ -1127,6 +1138,7 @@ impl Default for UiState {
             conflicts: Vec::new(),
             conflict_field_picks: BTreeMap::new(),
             onboarding_completed: false,
+            last_seen_version: String::new(),
             wizard_step: 0,
             wizard_initial_pull_done: false,
             can_undo: false,

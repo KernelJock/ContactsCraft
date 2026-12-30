@@ -22,8 +22,8 @@ pub use i18n::Catalog;
 pub use state::{
     ALL_COLUMNS, AccountDraft, ActiveModal, BulkEditDraft, ColumnFilterMode, ColumnId,
     ConfirmAction, ContactDraft, DEFAULT_VISIBLE_COLUMNS, HelpTab, HostAction, InlineEditState,
-    MergeTab, NavSection, RuntimeInfo, SmartFilterDraft, SortColumn, SortDir, UiState,
-    format_contact_name,
+    MergeTab, NavSection, RuntimeInfo, SmartFilterDraft, SortColumn, SortDir, SupportPromptReason,
+    UiState, format_contact_name,
 };
 pub use table::{compute_rendered_column_widths, filtered_contacts, short_source_badge_label};
 pub use theme::{

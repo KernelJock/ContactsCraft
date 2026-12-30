@@ -86,6 +86,7 @@ pub fn render_modals(
         ActiveModal::QrCode(contact_id) => {
             render_qr_code_modal(ctx, state, contact_id, palette, &mut out);
         }
+        ActiveModal::SupportPrompt(reason) => render_support_prompt_modal(ctx, reason, catalog, palette, &mut out),
     }
     if scrim_clicked && !matches!(state.active_modal, ActiveModal::Confirm(_)) {
         state.account_draft.clear_secrets();
@@ -4793,6 +4794,63 @@ fn render_qr_code_modal(
                     if primary_button(ui, "Done", palette).clicked() {
                         out.close = true;
                     }
+                });
+            });
+        });
+}
+
+fn render_support_prompt_modal(
+    ctx: &Context,
+    reason: crate::state::SupportPromptReason,
+    catalog: &Catalog,
+    palette: &ThemePalette,
+    out: &mut ModalOutput,
+) {
+    let (title, body) = match reason {
+        crate::state::SupportPromptReason::FirstInstall => (
+            "Welcome to ContactsCraft",
+            "ContactsCraft is free, open-source, and local-first. If you find it useful, \
+             GitHub Sponsors helps fund code signing, notarization, and ongoing development.",
+        ),
+        crate::state::SupportPromptReason::AppUpdated => (
+            "Thanks for updating ContactsCraft",
+            "ContactsCraft stays free and local-first thanks to community support. \
+             Consider sponsoring on GitHub Sponsors to support future releases.",
+        ),
+        crate::state::SupportPromptReason::Manual => (
+            "Support ContactsCraft",
+            "One-time tips and monthly sponsorships on GitHub Sponsors directly support \
+             Apple Developer ID notarization, cross-platform builds, and ongoing maintenance.",
+        ),
+    };
+
+    Window::new(catalog.tr(title))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([400.0, 190.0])
+        .frame(card_frame(palette))
+        .show(ctx, |ui| {
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(body)
+                        .color(palette.text_muted),
+                );
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if crate::theme::sponsor_pill_button(ui, catalog.tr("Sponsor on GitHub"))
+                        .on_hover_text(GITHUB_SPONSORS_URL)
+                        .clicked()
+                    {
+                        ctx.open_url(egui::OpenUrl::new_tab(GITHUB_SPONSORS_URL));
+                        out.close = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(catalog.tr("Maybe Later")).clicked() {
+                            out.close = true;
+                        }
+                    });
                 });
             });
         });
