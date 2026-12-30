@@ -22,3 +22,14 @@ app/.vite/
 bridge/.env
 bridge/credentials.json
 bridge/token.json
+
+# Build artifacts, lockfiles & logs (context hygiene)
+target/
+node_modules/
+dist/
+build/
+.git/
+*.lock
+Cargo.lock
+package-lock.json
+*.log

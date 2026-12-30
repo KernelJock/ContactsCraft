@@ -47,3 +47,8 @@ build-activity.log
 inbox/
 investigation.cany/
 attachments/
+
+# Graphify structural cache
+graphify-out/
+.graphify/
+*.graph.json

@@ -1,0 +1,35 @@
+# Local databases & contact exports
+*.db
+*.sqlite*
+*.vcf
+*.csv
+
+# Python environment & local bridge state
+bridge/.venv/
+bridge/.state/
+__pycache__/
+*.py[cod]
+
+# Node / frontend build artifacts
+app/node_modules/
+app/dist/
+app/.vite/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+bridge/.env
+bridge/credentials.json
+bridge/token.json
+
+# Build artifacts, lockfiles & logs (context hygiene)
+target/
+node_modules/
+dist/
+build/
+.git/
+*.lock
+Cargo.lock
+package-lock.json
+*.log

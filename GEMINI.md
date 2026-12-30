@@ -28,3 +28,14 @@ Local-first contact manager, multi-provider sync bridge, deduplication workspace
 2. **Use official APIs/frameworks only**: Interact with macOS Contacts exclusively through `bridge/providers/macos_contacts.py` (`Contacts.framework` / `AddressBook.framework`), never by opening macOS AddressBook SQLite files directly.
 3. **Preserve `bridge/.state/` and secrets**: Never read, print, commit, or overwrite `bridge/.state/credentials.json`, `token.json`, `m365_token_cache.json`, or `.env`.
 4. **Backup before destructive sync/merge**: Keep `MASS_DELETE_THRESHOLD` guards and pre-sync/pre-merge `.vcf` snapshot creation in `bridge/backups.py` intact when modifying sync or merge logic.
+
+## Local-First Routing (Antigravity)
+
+- Delegate single-module edits, Rust compiler/borrow-checker fixes, lint cleanup, and unit test loops to `~/.local/bin/agy-local --dir <target_dir> "<scoped_task>"` (defaults to `gemma4:26b-a4b-it-qat`; pass `--model qwen3.5:9b` for ultra-fast sub-5-second speed turns).
+- Keep cross-repo architecture, schema migrations, unfamiliar crate discovery, or edits spanning more than 3 files directly in the cloud session.
+- If `agy-local` fails to resolve an issue after 2 attempts, inspect `git diff` and take over directly in the cloud session.
+
+## Context Hygiene
+- Never read `target/`, `node_modules/`, `Cargo.lock`, or `package-lock.json`.
+- Run `cargo check --message-format=short` instead of verbose `cargo build` when checking syntax.
+- Remind me to run `/compact` (or start a fresh session) after finishing major multi-file discovery or architectural planning before starting implementation edits.
