@@ -108,6 +108,50 @@ Rather than maintaining separate proprietary connectors per CardDAV provider, th
 
 ---
 
+## Data Origin, Provider Capabilities & Egress Architecture (Planned)
+
+*Design notes for Milestones 3, 4, 7, and 8 in [ROADMAP.md](../ROADMAP.md). Nothing in this section is shipped yet.*
+
+### Origin Tags (Milestone 3)
+- **Record level:** each contact stores an origin class (extending the existing Work/Personal/Shared isolation in `contactscraft-core`) plus the set of source accounts that contributed to it.
+- **Field level:** a `field_origins` table (`contact_id`, `field_path`, `source_account_id`, `origin_class`, `first_seen_at`) records where each value came from.
+- **Merge rule:** a merged contact takes, per field, the strictest origin of the values it keeps; its record-level origin is the strictest of its fields. Union-Find merges, `merge_all_exact`, conflict resolution, and accepted proposals all go through this rule in `contactscraft-core`, so no merge path can move a restricted value into an unrestricted contact.
+
+### Provider Capability Model (Milestone 3)
+Each connector declares `ProviderCapabilities { read: bool, write: Full | ProposeOnly | None, can_export: bool }`:
+- `Full` — today's two-way connectors (Google, iCloud, Microsoft 365, Local macOS Contacts, CardDAV presets).
+- `ProposeOnly` — reference providers (Milestone 8): pulls are normal; outbound changes become `proposals` rows that the user reviews before anything is sent. Delete is never offered.
+- `None` — read-only directory providers (Milestone 6).
+
+The `HubSyncEngine` planner, Dry-Run Preview, and inspector read these capabilities instead of provider-specific checks. Data from an account whose `can_export` is false is never planned for push to any other account.
+
+### Egress Gate (Milestone 3)
+A single `contactscraft-engine` function decides every outbound move of contact data:
+
+```text
+egress_check(action, contacts, fields, policy) -> Allow | AllowRedacted(fields) | Deny(reason)
+action ∈ { SyncPush(account), Export(format), Print, Qr, Clipboard, Mcp(tool) }
+```
+
+- Inputs are the record/field origins, the target's capabilities, user settings, and (Milestone 7) managed policy.
+- `Deny` reasons are translated, shown in the GUI, and returned as structured errors in CLI and MCP results—never a silent drop.
+- An `xtask lint-rules` check flags exporter, clipboard, and push calls made outside the gate.
+
+### Proposals Queue (Milestone 4)
+`proposals` replaces the planned `enrichment_suggestions` table: `id`, `contact_id`, `target_account_id` (null for local-only suggestions), `kind` (`enrich | update | invalidate | create`), `field`, `base_value_hash`, `proposed_value`, `source`, `confidence`, `created_at`, `status` (`pending | accepted | dismissed | sent | rejected`). Accepting a local suggestion dispatches a normal `UpdateContact` command; accepting a `ProposeOnly` proposal sends it to the target and records the response in Activity. `base_value_hash` lets the engine drop a proposal whose underlying value changed since it was made.
+
+### Retention & Secure Purge (Milestone 3)
+- Optional SQLCipher encryption of `hub.db`, keyed from the OS keyring.
+- Snapshot sets are kept per origin class with their own GFS schedules; restricted-origin data is excluded from Unified snapshots.
+- `purge_origin` removes an origin's contacts, field values, Trash entries, Activity diffs, and snapshots, then runs `secure_delete` + `VACUUM`. Per-origin snapshot files are encrypted with their own key, which the purge destroys (crypto-shredding), because overwriting files is not reliable on SSDs.
+
+### Managed Policy (Milestone 7)
+- Sources: macOS managed preferences, Windows Group Policy / registry, Linux root-owned policy file. Policy is read at startup and on change.
+- Effective setting = the stricter of managed policy and user setting, computed in one place in `contactscraft-engine` and fed to the egress gate.
+- Managed keys cover export/print/QR/clipboard, personal-account sign-in, MCP mode, network enrichment, allowed tenants and account domains, offline-expiry window, updater channel, and audit-export path.
+
+---
+
 ## Development Setup
 
 ### Prerequisites
