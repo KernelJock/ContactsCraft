@@ -2165,3 +2165,94 @@ fn wave7_store_load_accounts_and_activity_pruning() -> Result<(), Box<dyn std::e
     fs::remove_dir_all(&base)?;
     Ok(())
 }
+
+#[test]
+fn import_file_keeps_similar_names_with_distinct_emails() -> Result<(), Box<dyn std::error::Error>>
+{
+    let base = make_temp_dir("import-similar-names")?;
+    let in_vcf = base.join("similar.vcf");
+    let mut text = String::new();
+    for i in 0..5 {
+        text.push_str(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:sim-{i}\r\nN:Synth;User{i};;;\r\nFN:User{i} Synth\r\nEMAIL:u{i}@example.test\r\nTEL:+1555000000{i}\r\nEND:VCARD\r\n"
+        ));
+    }
+    // Duplicate email row should be skipped.
+    text.push_str(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:sim-dup\r\nN:Synth;User0Dup;;;\r\nFN:User0Dup Synth\r\nEMAIL:u0@example.test\r\nEND:VCARD\r\n",
+    );
+    fs::write(&in_vcf, text)?;
+
+    let roots = AutomationRoots::new(&base, &base)?;
+    let mut engine = Engine::open(
+        &base.join("hub.db"),
+        base.join("backups"),
+        Some(roots),
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    let CommandOutput::Imported(rep) = engine.dispatch(Command::ImportFile { path: in_vcf })?
+    else {
+        return Err("expected import report".into());
+    };
+    assert_eq!(rep.imported, 5);
+    assert_eq!(rep.skipped, 1);
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_fresh_db_open_and_create_preserves_all_contacts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let base = make_temp_dir("concurrent-fresh-wal")?;
+    let db_path = base.join("hub.db");
+    let backup_dir = base.join("backups");
+
+    let handles: Vec<_> = (0..6usize)
+        .map(|i| {
+            let db = db_path.clone();
+            let bkp = backup_dir.clone();
+            std::thread::spawn(move || -> Result<(), String> {
+                let mut eng =
+                    Engine::open(&db, bkp, None, Box::new(InMemoryCredentialStore::default()))
+                        .map_err(|e| format!("open {i}: {e}"))?;
+                eng.dispatch(Command::CreateContact {
+                    contact: Box::new(CanonicalContact {
+                        id: Uuid::new_v4(),
+                        first_name: format!("Thread{i}"),
+                        last_name: "Synthetic".to_owned(),
+                        emails: vec![EmailEntry {
+                            label: "Work".to_owned(),
+                            email: format!("thread{i}@example.test"),
+                        }],
+                        ..CanonicalContact::default()
+                    }),
+                })
+                .map_err(|e| format!("create {i}: {e}"))?;
+                Ok(())
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join()
+            .map_err(|_| "thread panicked".to_owned())?
+            .map_err(Into::<Box<dyn std::error::Error>>::into)?;
+    }
+
+    let mut verify = Engine::open(
+        &db_path,
+        backup_dir,
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    let CommandOutput::Contacts { contacts } = verify.dispatch(Command::ListContacts {
+        query: None,
+        group_id: None,
+        profile: None,
+    })?
+    else {
+        return Err("expected contacts list".into());
+    };
+    assert_eq!(contacts.len(), 6);
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}

@@ -114,6 +114,34 @@ CREATE TABLE IF NOT EXISTS enrichment_cache (
 );
 "#;
 
+fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(
+                e.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+fn retry_on_busy<T>(
+    mut f: impl FnMut() -> Result<T, rusqlite::Error>,
+) -> Result<T, rusqlite::Error> {
+    let mut attempt = 0u32;
+    loop {
+        match f() {
+            Ok(val) => return Ok(val),
+            Err(err) if is_sqlite_busy(&err) && attempt < 15 => {
+                attempt += 1;
+                let delay_ms = (u64::from(attempt) * 10).min(100);
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 impl HubStore {
     /// Open or create a WAL-mode SQLite database at `path` with busy timeout and normal sync.
     pub fn open(path: &Path) -> Result<Self, EngineError> {
@@ -130,11 +158,11 @@ impl HubStore {
             .map_err(|e| EngineError::Storage(format!("failed opening sqlite db: {e}")))?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| EngineError::Storage(format!("failed setting busy_timeout: {e}")))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
+        retry_on_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))
             .map_err(|e| EngineError::Storage(format!("failed enabling WAL mode: {e}")))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
+        retry_on_busy(|| conn.pragma_update(None, "synchronous", "NORMAL"))
             .map_err(|e| EngineError::Storage(format!("failed setting synchronous mode: {e}")))?;
-        conn.execute_batch(SCHEMA_SQL)
+        retry_on_busy(|| conn.execute_batch(SCHEMA_SQL))
             .map_err(|e| EngineError::Storage(format!("failed initializing schema: {e}")))?;
         #[cfg(unix)]
         {
@@ -399,6 +427,23 @@ impl HubStore {
     /// Load the entire workspace state from SQLite.
     pub fn load_workspace(&self) -> Result<LoadedWorkspace, EngineError> {
         Self::load_workspace_conn(&self.conn)
+    }
+
+    /// Load the entire workspace state and its `PRAGMA data_version` atomically inside one
+    /// deferred read transaction so subsequent `save_workspace_checked` calls cannot miss writes
+    /// committed between load and version capture.
+    pub fn load_workspace_with_version(&mut self) -> Result<(LoadedWorkspace, i64), EngineError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        let ws = Self::load_workspace_conn(&tx)?;
+        let version: i64 = tx
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok((ws, version))
     }
 
     fn replace_json_table<T: Serialize>(

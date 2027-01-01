@@ -613,7 +613,24 @@ fn apply_address_line(
     let state = non_empty_unescaped(parts.get(4));
     let zip = non_empty_unescaped(parts.get(5));
     let country = non_empty_unescaped(parts.get(6));
+    let label = resolve_group_label(line, group_labels)
+        .unwrap_or_else(|| infer_address_label(&line.params));
     if street.is_none() && city.is_none() && state.is_none() && zip.is_none() && country.is_none() {
+        let param_label = param_value(&line.params, "LABEL")
+            .map(|raw| unescape_vcard_text(raw.trim().trim_matches('"')))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if let Some(formatted) = param_label {
+            out.push(ParsedAddress {
+                label,
+                street: None,
+                city: None,
+                state: None,
+                zip: None,
+                country: None,
+                formatted: Some(formatted),
+            });
+        }
         return;
     }
     let formatted_parts: Vec<&str> = [
@@ -627,8 +644,6 @@ fn apply_address_line(
     .flatten()
     .collect();
     let formatted = formatted_parts.join(", ");
-    let label = resolve_group_label(line, group_labels)
-        .unwrap_or_else(|| infer_address_label(&line.params));
     out.push(ParsedAddress {
         label,
         street,
@@ -636,6 +651,41 @@ fn apply_address_line(
         state,
         zip,
         country,
+        formatted: Some(formatted),
+    });
+}
+
+fn apply_label_line(
+    line: &VcardLine,
+    group_labels: &BTreeMap<String, String>,
+    out: &mut Vec<ParsedAddress>,
+) {
+    let formatted = unescape_vcard_text(line.value.trim()).trim().to_owned();
+    if formatted.is_empty() {
+        return;
+    }
+    let label = resolve_group_label(line, group_labels)
+        .unwrap_or_else(|| infer_address_label(&line.params));
+    if let Some(existing) = out
+        .iter_mut()
+        .find(|a| a.label.eq_ignore_ascii_case(&label) && a.formatted.is_none())
+    {
+        existing.formatted = Some(formatted);
+        return;
+    }
+    if out
+        .iter()
+        .any(|a| a.formatted.as_deref() == Some(formatted.as_str()))
+    {
+        return;
+    }
+    out.push(ParsedAddress {
+        label,
+        street: None,
+        city: None,
+        state: None,
+        zip: None,
+        country: None,
         formatted: Some(formatted),
     });
 }
@@ -710,6 +760,7 @@ fn apply_contact_line(
             }
         }
         "ADR" => apply_address_line(line, group_labels, &mut contact.addresses),
+        "LABEL" => apply_label_line(line, group_labels, &mut contact.addresses),
         "BDAY" => {
             if let Some(bday) = normalize_vcard_bday(&line.value) {
                 contact.birthday = Some(bday);

@@ -14,10 +14,10 @@ use contactscraft_core::{
     TRASH_RETENTION_DAYS, apply_enrichment_suggestion, apply_hygiene_fix,
     compute_contact_field_changes, compute_contact_hash, contact_display_name, create_snapshot,
     create_snapshot_dedup, create_tombstone, evaluate_smart_filter, find_duplicates,
-    find_hygiene_issues, generate_domain_propagation_suggestions, jaro_winkler_similarity,
-    list_snapshots, list_trash, load_snapshot_contacts, merge_all_exact, merge_contacts,
-    normalize_email, normalize_phone_e164, phone_match_keys, prune_expired_trash,
-    purge_trash_preserving_pending, redact_secrets, restore_from_trash,
+    find_hygiene_issues, generate_domain_propagation_suggestions, list_snapshots, list_trash,
+    load_snapshot_contacts, merge_all_exact, merge_contacts, normalize_email, normalize_phone_e164,
+    phone_match_keys, prune_expired_trash, purge_trash_preserving_pending, redact_secrets,
+    restore_from_trash,
 };
 use contactscraft_sync::{
     CardDavPreset, EnrichmentCacheEntry, GenericCardDavConnector, GoogleConnector, HubSyncEngine,
@@ -125,9 +125,8 @@ impl Engine {
         automation_roots: Option<AutomationRoots>,
         credentials: Box<dyn CredentialStore>,
     ) -> Result<Self, EngineError> {
-        let store = HubStore::open(db_path)?;
-        let workspace = store.load_workspace()?;
-        let last_data_version = store.data_version().unwrap_or(0);
+        let mut store = HubStore::open(db_path)?;
+        let (workspace, last_data_version) = store.load_workspace_with_version()?;
         let (retention_count, auto_backup_before_sync) = store
             .load_backup_settings()
             .ok()
@@ -228,14 +227,15 @@ impl Engine {
 
     /// Reload workspace state from SQLite and clear stale undo/redo snapshots.
     pub fn reload(&mut self) -> Result<(), EngineError> {
-        self.workspace = self.store.load_workspace()?;
+        let (workspace, version) = self.store.load_workspace_with_version()?;
+        self.workspace = workspace;
         if let Some((retention, auto_backup)) = self.store.load_backup_settings().ok().flatten() {
             self.backup_settings.retention_count = retention;
             self.backup_settings.auto_backup_before_sync = auto_backup;
         }
         self.undo_stack.clear();
         self.redo_stack.clear();
-        self.last_data_version = self.store.data_version().unwrap_or(self.last_data_version);
+        self.last_data_version = version;
         Ok(())
     }
 
@@ -2641,7 +2641,7 @@ impl Engine {
         let now = Utc::now();
         let mut existing_emails: HashSet<String> = HashSet::new();
         let mut existing_phones: HashSet<String> = HashSet::new();
-        let mut existing_names: Vec<String> = Vec::new();
+        let mut existing_exact_names: HashSet<String> = HashSet::new();
         for c in &self.workspace.hub.contacts {
             for e in &c.emails {
                 existing_emails.insert(normalize_email(&e.email));
@@ -2653,7 +2653,7 @@ impl Engine {
                 .trim()
                 .to_ascii_lowercase();
             if !n.is_empty() && n != "unknown" {
-                existing_names.push(n);
+                existing_exact_names.insert(n);
             }
         }
 
@@ -2681,11 +2681,11 @@ impl Engine {
             let cname = format!("{} {}", cand.first_name.trim(), cand.last_name.trim())
                 .trim()
                 .to_ascii_lowercase();
-            let name_dup = !cname.is_empty()
+            let name_dup = cand.emails.is_empty()
+                && cand.phones.is_empty()
+                && !cname.is_empty()
                 && cname != "unknown"
-                && existing_names
-                    .iter()
-                    .any(|ex| jaro_winkler_similarity(&cname, ex) > 0.90);
+                && existing_exact_names.contains(&cname);
             if email_dup || phone_dup || name_dup {
                 skipped += 1;
                 continue;
@@ -2697,7 +2697,7 @@ impl Engine {
                 existing_phones.extend(phone_match_keys(&p.number, p.country_code.as_deref()));
             }
             if !cname.is_empty() && cname != "unknown" {
-                existing_names.push(cname);
+                existing_exact_names.insert(cname);
             }
             cand.create_in_providers = push_keys.clone();
             self.workspace.hub.contacts.push(cand);

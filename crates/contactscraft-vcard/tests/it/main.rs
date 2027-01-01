@@ -765,3 +765,32 @@ fn wave5_vcard_ics_csv_and_signature_edge_cases() -> Result<(), Box<dyn std::err
     assert_eq!(sig.first_name.as_deref(), Some("Élodie"));
     Ok(())
 }
+
+#[test]
+fn vcard_label_and_adr_label_param_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = "\
+BEGIN:VCARD\r\n\
+VERSION:3.0\r\n\
+FN:Alice Label\r\n\
+ADR;TYPE=HOME:;;;;;;\r\n\
+LABEL;TYPE=HOME:123 Synthetic Way\\nSpringfield\\, IL 62701\r\n\
+ADR;TYPE=WORK;LABEL=\"456 Office Blvd, Austin, TX 78701\":;;;;;;\r\n\
+END:VCARD\r\n";
+    let parsed = parse_vcards(raw)?;
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].addresses.len(), 2);
+    assert!(parsed[0].addresses.iter().any(|a| {
+        a.formatted
+            .as_deref()
+            .is_some_and(|f| f.contains("123 Synthetic Way"))
+    }));
+    assert!(parsed[0].addresses.iter().any(|a| {
+        a.formatted
+            .as_deref()
+            .is_some_and(|f| f.contains("456 Office Blvd"))
+    }));
+    let emitted = serialize_contact_vcard(&parsed[0], VcardVersion::V3_0);
+    assert!(emitted.contains("123 Synthetic Way"));
+    assert!(emitted.contains("456 Office Blvd"));
+    Ok(())
+}
