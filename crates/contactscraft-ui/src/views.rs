@@ -1454,15 +1454,16 @@ fn format_diagnostics_text(
 }
 
 fn date_group_label(ts: chrono::DateTime<chrono::Utc>) -> String {
-    let today = chrono::Utc::now().date_naive();
-    let target = ts.date_naive();
+    let today = chrono::Local::now().date_naive();
+    let local_ts = ts.with_timezone(&chrono::Local);
+    let target = local_ts.date_naive();
     let diff = today.signed_duration_since(target).num_days();
     if diff == 0 {
         "Today".to_owned()
     } else if diff == 1 {
         "Yesterday".to_owned()
     } else {
-        ts.format("%b %d, %Y").to_string()
+        local_ts.format("%b %d, %Y").to_string()
     }
 }
 

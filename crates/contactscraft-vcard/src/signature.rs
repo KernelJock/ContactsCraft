@@ -144,7 +144,7 @@ pub fn parse_signature(text: &str) -> ParsedSignature {
     if let Some(first_line) = lines.first() {
         let cleaned = strip_greeting_prefix(first_line);
         let parts: Vec<&str> = cleaned.split_whitespace().collect();
-        if parts.len() >= 2 && parts[0].starts_with(|c: char| c.is_ascii_uppercase()) {
+        if parts.len() >= 2 && parts[0].starts_with(|c: char| c.is_uppercase()) {
             first_name = Some(parts[0].to_owned());
             last_name = Some(parts[1..].join(" "));
         }

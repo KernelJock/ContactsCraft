@@ -844,7 +844,7 @@ fn merge_overrides_tombstone_bulk_update_and_empty_stub_trash()
             raw_vcard: None,
             read_only: false,
             read_only_reason: None,
-            metadata: BTreeMap::new(),
+            metadata: std::collections::BTreeMap::new(),
         },
     );
     let mut links_b = BTreeMap::new();
@@ -861,7 +861,7 @@ fn merge_overrides_tombstone_bulk_update_and_empty_stub_trash()
             raw_vcard: None,
             read_only: false,
             read_only_reason: None,
-            metadata: BTreeMap::new(),
+            metadata: std::collections::BTreeMap::new(),
         },
     );
 
@@ -1964,6 +1964,154 @@ fn automation_roots_rejects_write_root_directory_itself() -> Result<(), Box<dyn 
             .check_write_path(std::path::Path::new("export.vcf"))
             .is_ok()
     );
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn wave5_backup_settings_persist_remove_account_scrubs_and_conflict_keeps_all_fields()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{
+        AccountConfig, AccountProfile, CustomFieldEntry, ProviderKind, ProviderLink, SyncDirection,
+    };
+    use contactscraft_engine::{ConflictResolution, HubStore};
+    use contactscraft_sync::SyncConflict;
+
+    let base = make_temp_dir("wave5_engine")?;
+    let db = base.join("hub.db");
+    let backups = base.join("backups");
+
+    // CORE-06: backup settings persist across Engine::open.
+    {
+        let mut eng = Engine::open(
+            &db,
+            backups.clone(),
+            None,
+            Box::new(InMemoryCredentialStore::default()),
+        )?;
+        eng.dispatch(Command::UpdateBackupSettings {
+            retention_count: 14,
+            auto_backup_before_sync: false,
+        })?;
+    }
+    let mut eng = Engine::open(
+        &db,
+        backups,
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    match eng.dispatch(Command::GetBackupSettings)? {
+        CommandOutput::BackupSettings {
+            retention_count,
+            auto_backup_before_sync,
+            ..
+        } => {
+            assert_eq!(retention_count, 14);
+            assert!(!auto_backup_before_sync);
+        }
+        _ => return Err("expected BackupSettings".into()),
+    }
+
+    // CORE-04: resolve_conflict KeepRemote copies extended fields & avatar hash.
+    eng.dispatch(Command::AddAccount {
+        account: AccountConfig {
+            id: "g-test".to_owned(),
+            name: "Google".to_owned(),
+            provider: ProviderKind::Google,
+            enabled: true,
+            sync_direction: SyncDirection::TwoWay,
+            auto_sync_minutes: 15,
+            account_profile: AccountProfile::All,
+            scoped_groups: Vec::new(),
+            account_email: None,
+            server_url: None,
+            carddav_preset: None,
+            last_error: None,
+        },
+    })?;
+    let cid = Uuid::new_v4();
+    let mut local = CanonicalContact {
+        id: cid,
+        first_name: "Ada".to_owned(),
+        raw_vcard: Some("STALE".to_owned()),
+        ..CanonicalContact::default()
+    };
+    local.links.insert(
+        "g-test".to_owned(),
+        ProviderLink {
+            provider: ProviderKind::Google,
+            remote_id: "people/ada".to_owned(),
+            etag: Some("e1".to_owned()),
+            last_synced_hash: None,
+            last_synced_avatar_hash: None,
+            last_pushed_photo_hash: None,
+            last_pushed_at: None,
+            raw_vcard: None,
+            read_only: false,
+            read_only_reason: None,
+            metadata: std::collections::BTreeMap::new(),
+        },
+    );
+    eng.dispatch(Command::CreateContact {
+        contact: Box::new(local.clone()),
+    })?;
+    let mut remote = local.clone();
+    remote.pronouns = Some("she/her".to_owned());
+    remote.custom_fields.push(CustomFieldEntry {
+        label: "Team".to_owned(),
+        value: "Core".to_owned(),
+    });
+    remote.avatar_bytes = Some(vec![1, 2, 3]);
+    remote.avatar_hash = Some("av-remote-1".to_owned());
+    {
+        let mut store = HubStore::open(&db)?;
+        let mut ws = store.load_workspace()?;
+        ws.hub.pending_conflicts.push(SyncConflict {
+            id: "cf-1".to_owned(),
+            contact_id: cid,
+            account_id: "g-test".to_owned(),
+            account_name: "Google".to_owned(),
+            provider: ProviderKind::Google,
+            remote_id: "people/ada".to_owned(),
+            remote_etag: Some("e2".to_owned()),
+            detected_at: chrono::Utc::now(),
+            local_snapshot: Box::new(local),
+            remote_snapshot: Box::new(remote),
+            differing_fields: vec!["pronouns".to_owned()],
+        });
+        store.save_workspace(&ws)?;
+    }
+    eng.reload()?;
+    eng.dispatch(Command::ResolveConflict {
+        conflict_id: "cf-1".to_owned(),
+        resolution: ConflictResolution::KeepRemote,
+    })?;
+    let updated = match eng.dispatch(Command::GetContact { id: cid })? {
+        CommandOutput::Contact(c) => *c,
+        _ => return Err("expected Contact".into()),
+    };
+    assert_eq!(updated.pronouns.as_deref(), Some("she/her"));
+    assert_eq!(updated.custom_fields.len(), 1);
+    assert!(updated.raw_vcard.is_none());
+    assert_eq!(
+        updated
+            .links
+            .get("g-test")
+            .and_then(|l| l.last_synced_avatar_hash.as_deref()),
+        Some("av-remote-1")
+    );
+
+    // CORE-07: remove_account scrubs links and source_accounts.
+    eng.dispatch(Command::RemoveAccount {
+        id: "g-test".to_owned(),
+    })?;
+    let after_remove = match eng.dispatch(Command::GetContact { id: cid })? {
+        CommandOutput::Contact(c) => *c,
+        _ => return Err("expected Contact".into()),
+    };
+    assert!(!after_remove.links.contains_key("g-test"));
+    assert!(!after_remove.source_accounts.contains_key("g-test"));
 
     fs::remove_dir_all(&base)?;
     Ok(())

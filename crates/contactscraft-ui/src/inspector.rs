@@ -11,8 +11,8 @@ use crate::avatar::{AvatarCache, paint_avatar};
 use crate::i18n::Catalog;
 use crate::icons::toggle_switch;
 use crate::state::{
-    ActiveModal, ContactDraft, UiState, facetime_url, format_contact_name, linkedin_search_url,
-    mailto_url, maps_url, sms_url, tel_url,
+    ContactDraft, UiState, facetime_url, format_contact_name, linkedin_search_url, mailto_url,
+    maps_url, sms_url, tel_url,
 };
 use crate::theme::{
     NameFormat, ThemePalette, danger_button, pill_badge, primary_button, provider_badge_style,
@@ -162,8 +162,27 @@ pub fn render_inspector(
                                 }
                                 if ui.button("Keep Editing").clicked() {
                                     *discard_confirm = false;
+                                    state.inspector_pending_draft = None;
                                 }
                             });
+                        });
+                }
+                if draft.remote_updated_warning {
+                    ui.add_space(6.0);
+                    egui::Frame::NONE
+                        .fill(palette.warn_soft)
+                        .stroke(Stroke::new(1.0, palette.warn))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width((content_w - 22.0).max(160.0));
+                            ui.label(
+                                RichText::new(
+                                    "Updated in the background — your unsaved edits are preserved.",
+                                )
+                                .font(semibold_font(11.5))
+                                .color(palette.warn),
+                            );
                         });
                 }
                 ui.add_space(10.0);
@@ -444,7 +463,6 @@ pub fn render_inspector(
         });
 
     state.inspector_width = new_width;
-    let _ = ActiveModal::None;
     action
 }
 

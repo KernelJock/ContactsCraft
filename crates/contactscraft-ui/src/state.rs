@@ -488,6 +488,10 @@ pub struct ContactDraft {
     pub zip: String,
     pub country: String,
     pub source_badges: Vec<String>,
+    /// Baseline content+avatar hash captured when this draft was opened from `CanonicalContact`.
+    pub base_contact_hash: Option<String>,
+    /// Set when a background refresh modified the contact while this draft had unsaved edits.
+    pub remote_updated_warning: bool,
 }
 
 impl ContactDraft {
@@ -561,6 +565,8 @@ impl ContactDraft {
             zip: addr.and_then(|a| a.zip.clone()).unwrap_or_default(),
             country: addr.and_then(|a| a.country.clone()).unwrap_or_default(),
             source_badges: badges,
+            base_contact_hash: Some(contactscraft_core::compute_contact_hash(c)),
+            remote_updated_warning: false,
         }
     }
 
@@ -709,12 +715,20 @@ impl ContactDraft {
                 || !self.notes.trim().is_empty()
                 || !self.title.trim().is_empty()
                 || !self.nick_name.trim().is_empty()
+                || !self.pronouns.trim().is_empty()
+                || !self.phonetic_first_name.trim().is_empty()
+                || !self.phonetic_last_name.trim().is_empty()
                 || !self.birthday.trim().is_empty()
+                || !self.anniversary.trim().is_empty()
                 || !self.street.trim().is_empty()
                 || !self.city.trim().is_empty()
                 || !self.state.trim().is_empty()
                 || !self.zip.trim().is_empty()
                 || !self.country.trim().is_empty()
+                || !self.groups.is_empty()
+                || self.urls.iter().any(|(_, v)| !v.trim().is_empty())
+                || self.relations.iter().any(|(_, v)| !v.trim().is_empty())
+                || self.custom_fields.iter().any(|(_, v)| !v.trim().is_empty())
                 || self.pinned;
         };
         let orig_draft = Self::from_contact(orig);

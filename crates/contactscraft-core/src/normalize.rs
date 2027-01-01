@@ -91,7 +91,15 @@ pub fn normalize_phone_e164(number: &str, country_code: Option<&str>) -> String 
             return format!("+{digits}");
         }
     } else if let Some(cc) = country_calling_code(&region) {
-        let national = digits.strip_prefix('0').unwrap_or(&digits);
+        if digits.starts_with(cc) && valid_e164_digits(&digits) && digits.len() > cc.len() + 6 {
+            return format!("+{digits}");
+        }
+        // Italian landlines require their leading '0' in E.164 format.
+        let national = if region == "IT" {
+            digits.as_str()
+        } else {
+            digits.strip_prefix('0').unwrap_or(&digits)
+        };
         let candidate = format!("{cc}{national}");
         if valid_e164_digits(&candidate) {
             return format!("+{candidate}");
@@ -208,18 +216,25 @@ struct NormalizedPayload<'a> {
     first_name: String,
     last_name: String,
     nick_name: String,
+    pronouns: String,
+    phonetic_first_name: String,
+    phonetic_last_name: String,
     company: String,
     title: String,
     birthday: String,
+    anniversary: String,
     notes: String,
     emails: Vec<(String, String)>,
     phones: Vec<(String, String)>,
     addresses: Vec<(String, String, String, String, String, String)>,
+    urls: Vec<(String, String)>,
+    relations: Vec<(String, String)>,
+    custom_fields: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     avatar_hash: Option<&'a str>,
 }
 
-fn compute_hash_inner(contact: &CanonicalContact, include_avatar: bool) -> String {
+fn compute_hash_inner(contact: &CanonicalContact, avatar_override: Option<&str>) -> String {
     let mut emails: Vec<(String, String)> = contact
         .emails
         .iter()
@@ -268,33 +283,55 @@ fn compute_hash_inner(contact: &CanonicalContact, include_avatar: bool) -> Strin
         .collect();
     addresses.sort();
 
+    let mut urls: Vec<(String, String)> = contact
+        .urls
+        .iter()
+        .map(|u| {
+            (
+                u.label.trim().to_ascii_lowercase(),
+                u.url.trim().to_ascii_lowercase(),
+            )
+        })
+        .collect();
+    urls.sort();
+
+    let mut relations: Vec<(String, String)> = contact
+        .relations
+        .iter()
+        .map(|r| {
+            (
+                r.relation.trim().to_ascii_lowercase(),
+                r.name.trim().to_ascii_lowercase(),
+            )
+        })
+        .collect();
+    relations.sort();
+
+    let mut custom_fields: Vec<(String, String)> = contact
+        .custom_fields
+        .iter()
+        .map(|f| {
+            (
+                f.label.trim().to_ascii_lowercase(),
+                f.value.trim().to_owned(),
+            )
+        })
+        .collect();
+    custom_fields.sort();
+
+    let norm_opt = |opt: Option<&str>| opt.unwrap_or("").trim().to_ascii_lowercase();
+
     let payload = NormalizedPayload {
         first_name: contact.first_name.trim().to_ascii_lowercase(),
         last_name: contact.last_name.trim().to_ascii_lowercase(),
-        nick_name: contact
-            .nick_name
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase(),
-        company: contact
-            .company
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase(),
-        title: contact
-            .title
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase(),
-        birthday: contact
-            .birthday
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase(),
+        nick_name: norm_opt(contact.nick_name.as_deref()),
+        pronouns: norm_opt(contact.pronouns.as_deref()),
+        phonetic_first_name: norm_opt(contact.phonetic_first_name.as_deref()),
+        phonetic_last_name: norm_opt(contact.phonetic_last_name.as_deref()),
+        company: norm_opt(contact.company.as_deref()),
+        title: norm_opt(contact.title.as_deref()),
+        birthday: norm_opt(contact.birthday.as_deref()),
+        anniversary: norm_opt(contact.anniversary.as_deref()),
         notes: normalize_contact_notes(
             contact.notes.as_deref(),
             contact.company.as_deref(),
@@ -305,11 +342,10 @@ fn compute_hash_inner(contact: &CanonicalContact, include_avatar: bool) -> Strin
         emails,
         phones,
         addresses,
-        avatar_hash: if include_avatar {
-            Some(contact.avatar_hash.as_deref().unwrap_or(""))
-        } else {
-            None
-        },
+        urls,
+        relations,
+        custom_fields,
+        avatar_hash: avatar_override,
     };
 
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
@@ -319,13 +355,23 @@ fn compute_hash_inner(contact: &CanonicalContact, include_avatar: bool) -> Strin
 /// Compute SHA-256 hash of a canonical contact including `avatar_hash`.
 #[must_use]
 pub fn compute_contact_hash(contact: &CanonicalContact) -> String {
-    compute_hash_inner(contact, true)
+    compute_hash_inner(contact, Some(contact.avatar_hash.as_deref().unwrap_or("")))
+}
+
+/// Compute SHA-256 hash of a canonical contact substituting an explicit `avatar_hash`
+/// (used by dry-run planning to detect photo-only updates accurately).
+#[must_use]
+pub fn compute_contact_hash_with_avatar(
+    contact: &CanonicalContact,
+    avatar_hash: Option<&str>,
+) -> String {
+    compute_hash_inner(contact, Some(avatar_hash.unwrap_or("")))
 }
 
 /// Compute SHA-256 content hash of a canonical contact excluding avatar metadata.
 #[must_use]
 pub fn compute_contact_content_hash(contact: &CanonicalContact) -> String {
-    compute_hash_inner(contact, false)
+    compute_hash_inner(contact, None)
 }
 
 /// Compute SHA-256 hex digest of raw contact avatar bytes.

@@ -226,10 +226,13 @@ fn open_engine(
     let base = default_data_dir();
     let db_path = db.unwrap_or_else(|| base.join("hub.db"));
     let backups = backup_dir.unwrap_or_else(|| base.join("backups"));
-    let creds_path = db_path.parent().map_or_else(
-        || base.join("credentials.json"),
-        |p| p.join("credentials.json"),
-    );
+    let creds_path = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(
+            || PathBuf::from(".").join("credentials.json"),
+            |p| p.join("credentials.json"),
+        );
     let creds = if no_keychain {
         Box::new(DesktopCredentialStore::open_file_only(creds_path))
     } else {

@@ -159,7 +159,7 @@ impl FileCredentialStore {
     }
 
     fn write_map(&self, map: &HashMap<String, ProviderCredentials>) -> Result<(), EngineError> {
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .map_err(|e| EngineError::Storage(format!("failed creating cred dir: {e}")))?;
         }

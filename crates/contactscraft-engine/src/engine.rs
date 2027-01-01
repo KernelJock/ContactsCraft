@@ -16,8 +16,8 @@ use contactscraft_core::{
     create_snapshot_dedup, create_tombstone, evaluate_smart_filter, find_duplicates,
     find_hygiene_issues, generate_domain_propagation_suggestions, jaro_winkler_similarity,
     list_snapshots, list_trash, load_snapshot_contacts, merge_all_exact, merge_contacts,
-    normalize_email, normalize_phone_e164, phone_match_keys, prune_expired_trash, purge_trash,
-    redact_secrets, restore_from_trash,
+    normalize_email, normalize_phone_e164, phone_match_keys, prune_expired_trash,
+    purge_trash_preserving_pending, redact_secrets, restore_from_trash,
 };
 use contactscraft_sync::{
     CardDavPreset, EnrichmentCacheEntry, GenericCardDavConnector, GoogleConnector, HubSyncEngine,
@@ -128,13 +128,18 @@ impl Engine {
         let store = HubStore::open(db_path)?;
         let workspace = store.load_workspace()?;
         let last_data_version = store.data_version().unwrap_or(0);
+        let (retention_count, auto_backup_before_sync) = store
+            .load_backup_settings()
+            .ok()
+            .flatten()
+            .unwrap_or((30, true));
         let mut engine = Self {
             store,
             workspace,
             last_data_version,
             backup_settings: BackupSettings {
-                retention_count: 30,
-                auto_backup_before_sync: true,
+                retention_count,
+                auto_backup_before_sync,
                 backup_dir,
             },
             automation_roots,
@@ -224,6 +229,10 @@ impl Engine {
     /// Reload workspace state from SQLite and clear stale undo/redo snapshots.
     pub fn reload(&mut self) -> Result<(), EngineError> {
         self.workspace = self.store.load_workspace()?;
+        if let Some((retention, auto_backup)) = self.store.load_backup_settings().ok().flatten() {
+            self.backup_settings.retention_count = retention;
+            self.backup_settings.auto_backup_before_sync = auto_backup;
+        }
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.last_data_version = self.store.data_version().unwrap_or(self.last_data_version);
@@ -771,8 +780,13 @@ impl Engine {
                 retention_count,
                 auto_backup_before_sync,
             } => {
-                self.backup_settings.retention_count = retention_count.clamp(1, 500);
+                let clamped = retention_count.clamp(1, 500);
+                self.store
+                    .save_backup_settings(clamped, auto_backup_before_sync)?;
+                self.backup_settings.retention_count = clamped;
                 self.backup_settings.auto_backup_before_sync = auto_backup_before_sync;
+                self.last_data_version =
+                    self.store.data_version().unwrap_or(self.last_data_version);
                 Ok(CommandOutput::BackupSettings {
                     retention_count: self.backup_settings.retention_count,
                     auto_backup_before_sync: self.backup_settings.auto_backup_before_sync,
@@ -805,14 +819,21 @@ impl Engine {
                 push_to_cloud,
             } => self.restore_backup(provider, &filename, push_to_cloud),
             Command::ListTrash => {
-                prune_expired_trash(&mut self.workspace.hub.deleted_contacts, Utc::now());
+                let pruned =
+                    prune_expired_trash(&mut self.workspace.hub.deleted_contacts, Utc::now());
+                if pruned > 0 {
+                    self.persist()?;
+                }
                 Ok(CommandOutput::Trash {
                     items: list_trash(&self.workspace.hub.deleted_contacts, Utc::now()),
                 })
             }
             Command::RestoreTrash { contact_id } => self.restore_trash(contact_id),
             Command::PurgeTrash { contact_id } => {
-                let removed = purge_trash(&mut self.workspace.hub.deleted_contacts, contact_id);
+                let removed = purge_trash_preserving_pending(
+                    &mut self.workspace.hub.deleted_contacts,
+                    contact_id,
+                );
                 self.persist()?;
                 Ok(CommandOutput::Purged {
                     removed_count: removed,
@@ -909,6 +930,13 @@ impl Engine {
                         EngineError::NotFound(format!("contact {}", suggestion.contact_id))
                     })?;
                 let changed = apply_enrichment_suggestion(&mut contact, &suggestion);
+                let prev_contact = self
+                    .workspace
+                    .hub
+                    .contacts
+                    .iter()
+                    .find(|c| c.id == suggestion.contact_id)
+                    .cloned();
                 let updated = if changed {
                     match self.dispatch(Command::UpdateContact {
                         contact: Box::new(contact.clone()),
@@ -919,7 +947,16 @@ impl Engine {
                 } else {
                     Box::new(contact)
                 };
-                self.set_enrichment_suggestion_status(suggestion_id, EnrichmentStatus::Accepted)?;
+                if let Err(err) =
+                    self.set_enrichment_suggestion_status(suggestion_id, EnrichmentStatus::Accepted)
+                {
+                    if changed && let Some(prev) = prev_contact {
+                        let _ = self.dispatch(Command::UpdateContact {
+                            contact: Box::new(prev),
+                        });
+                    }
+                    return Err(err);
+                }
                 Ok(CommandOutput::EnrichmentSuggestionApplied {
                     suggestion_id,
                     contact: updated,
@@ -1952,8 +1989,20 @@ impl Engine {
             .position(|g| g.id == id)
             .ok_or_else(|| EngineError::NotFound(format!("group {id}")))?;
         let removed = self.workspace.hub.groups.remove(idx);
+        let now = Utc::now();
         for c in &mut self.workspace.hub.contacts {
+            let before = c.groups.len();
             c.groups.retain(|gid| *gid != id);
+            if c.groups.len() != before {
+                c.updated_at = Some(now);
+                c.raw_vcard = None;
+                let link_keys: Vec<String> = c.links.keys().cloned().collect();
+                for link_key in link_keys {
+                    if !c.dirty_providers.iter().any(|k| k == &link_key) {
+                        c.dirty_providers.push(link_key);
+                    }
+                }
+            }
         }
         self.workspace
             .hub
@@ -2077,7 +2126,12 @@ impl Engine {
     }
 
     fn merge_exact(&mut self) -> Result<CommandOutput, EngineError> {
-        let backup = if !self.workspace.hub.contacts.is_empty() {
+        let res = merge_all_exact(
+            &self.workspace.hub.contacts,
+            &self.workspace.ignored_pairs,
+            Utc::now(),
+        );
+        let backup = if res.merged_clusters > 0 && !self.workspace.hub.contacts.is_empty() {
             Some(
                 create_snapshot(
                     BackupProvider::Unified,
@@ -2091,11 +2145,6 @@ impl Engine {
         } else {
             None
         };
-        let res = merge_all_exact(
-            &self.workspace.hub.contacts,
-            &self.workspace.ignored_pairs,
-            Utc::now(),
-        );
         if res.merged_clusters > 0 {
             self.workspace.hub.contacts = res.contacts;
             self.workspace
@@ -2270,9 +2319,29 @@ impl Engine {
         if self.workspace.hub.accounts.len() == before {
             return Err(EngineError::NotFound(format!("account {id}")));
         }
-        let _ = self.credentials.remove(id);
+        let link_key = id.trim().to_ascii_lowercase();
         self.workspace.hub.sync_tokens.remove(id);
+        self.workspace.hub.sync_tokens.remove(&link_key);
+        self.workspace
+            .hub
+            .pending_conflicts
+            .retain(|c| c.account_id != id && c.account_id.trim().to_ascii_lowercase() != link_key);
+        for c in &mut self.workspace.hub.contacts {
+            c.links.remove(&link_key);
+            c.links.remove(id);
+            c.source_accounts.remove(&link_key);
+            c.source_accounts.remove(id);
+            c.dirty_providers
+                .retain(|p| p.trim().to_ascii_lowercase() != link_key);
+            c.create_in_providers
+                .retain(|p| p.trim().to_ascii_lowercase() != link_key);
+        }
+        for g in &mut self.workspace.hub.groups {
+            g.remote_ids.remove(&link_key);
+            g.remote_ids.remove(id);
+        }
         self.persist()?;
+        let _ = self.credentials.remove(id);
         Ok(CommandOutput::Deleted { id: id.to_owned() })
     }
 
@@ -2357,8 +2426,114 @@ impl Engine {
             )?;
         }
         let count = restored.len();
-        self.workspace.hub.contacts = restored;
-        if push_to_cloud {
+        let group_by_name: HashMap<String, Uuid> = self
+            .workspace
+            .hub
+            .groups
+            .iter()
+            .map(|g| (g.name.trim().to_ascii_lowercase(), g.id))
+            .collect();
+        let match_existing = |cand: &CanonicalContact, pool: &[CanonicalContact]| {
+            let emails: HashSet<String> = cand
+                .emails
+                .iter()
+                .map(|e| normalize_email(&e.email))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let phones: HashSet<String> = cand
+                .phones
+                .iter()
+                .flat_map(|p| phone_match_keys(&p.number, p.country_code.as_deref()))
+                .collect();
+            pool.iter().position(|ex| {
+                (!emails.is_empty()
+                    && ex
+                        .emails
+                        .iter()
+                        .any(|e| emails.contains(&normalize_email(&e.email))))
+                    || (!phones.is_empty()
+                        && ex.phones.iter().any(|p| {
+                            phone_match_keys(&p.number, p.country_code.as_deref())
+                                .iter()
+                                .any(|k| phones.contains(k))
+                        }))
+                    || (!cand.first_name.trim().is_empty()
+                        && ex.first_name.eq_ignore_ascii_case(cand.first_name.trim())
+                        && ex.last_name.eq_ignore_ascii_case(cand.last_name.trim()))
+            })
+        };
+
+        let existing_snapshot = self.workspace.hub.contacts.clone();
+        let mut hydrated = Vec::with_capacity(restored.len());
+        let mut matched_existing_ids: HashSet<Uuid> = HashSet::new();
+        for mut c in restored {
+            if let Some(ex_idx) = match_existing(&c, &existing_snapshot) {
+                let ex = &existing_snapshot[ex_idx];
+                if matched_existing_ids.insert(ex.id) {
+                    c.id = ex.id;
+                    for &gid in &ex.groups {
+                        if !c.groups.contains(&gid) {
+                            c.groups.push(gid);
+                        }
+                    }
+                    for (k, v) in &ex.links {
+                        c.links.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                    for (k, v) in &ex.source_accounts {
+                        c.source_accounts
+                            .entry(k.clone())
+                            .or_insert_with(|| v.clone());
+                    }
+                }
+            }
+            for tag in &c.tags {
+                if let Some(&gid) = group_by_name.get(&tag.trim().to_ascii_lowercase())
+                    && !c.groups.contains(&gid)
+                {
+                    c.groups.push(gid);
+                }
+            }
+            hydrated.push(c);
+        }
+
+        if provider == BackupProvider::Unified {
+            self.workspace.hub.contacts = hydrated;
+        } else {
+            let prov_key = provider.as_dir_name();
+            let mut next_contacts: Vec<CanonicalContact> = self
+                .workspace
+                .hub
+                .contacts
+                .drain(..)
+                .filter(|c| !matched_existing_ids.contains(&c.id))
+                .collect();
+            let mut push_keys: Vec<String> = Vec::new();
+            if push_to_cloud {
+                push_keys = self
+                    .workspace
+                    .hub
+                    .accounts
+                    .iter()
+                    .filter(|a| {
+                        a.enabled && a.sync_direction.pushes() && a.provider.as_key() == prov_key
+                    })
+                    .map(|a| a.id.trim().to_ascii_lowercase())
+                    .collect();
+            }
+            for mut c in hydrated {
+                if !push_keys.is_empty() {
+                    for k in &push_keys {
+                        if !c.create_in_providers.contains(k) {
+                            c.create_in_providers.push(k.clone());
+                        }
+                    }
+                }
+                next_contacts.push(c);
+            }
+            self.workspace.hub.contacts = next_contacts;
+        }
+
+        if push_to_cloud && provider == BackupProvider::Unified {
             let push_keys: Vec<String> = self
                 .workspace
                 .hub
@@ -2369,6 +2544,23 @@ impl Engine {
                 .collect();
             for c in &mut self.workspace.hub.contacts {
                 c.create_in_providers = push_keys.clone();
+            }
+        }
+        let live_ids: HashSet<Uuid> = self.workspace.hub.contacts.iter().map(|c| c.id).collect();
+        self.workspace
+            .hub
+            .pending_conflicts
+            .retain(|c| live_ids.contains(&c.contact_id));
+        for group in &mut self.workspace.hub.groups {
+            group.members.retain(|id| live_ids.contains(id));
+        }
+        for c in &self.workspace.hub.contacts {
+            for &gid in &c.groups {
+                if let Some(group) = self.workspace.hub.groups.iter_mut().find(|g| g.id == gid)
+                    && !group.members.contains(&c.id)
+                {
+                    group.members.push(c.id);
+                }
             }
         }
         self.persist()?;
@@ -2569,7 +2761,7 @@ impl Engine {
                 write_mailing_labels_html(&parsed)
             }
         };
-        if let Some(parent) = safe_path.parent() {
+        if let Some(parent) = safe_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .map_err(|e| EngineError::Storage(format!("failed creating export dir: {e}")))?;
         }
@@ -2625,24 +2817,40 @@ impl Engine {
                     contact.first_name = remote.first_name.clone();
                     contact.last_name = remote.last_name.clone();
                     contact.nick_name = remote.nick_name.clone();
+                    contact.pronouns = remote.pronouns.clone();
+                    contact.phonetic_first_name = remote.phonetic_first_name.clone();
+                    contact.phonetic_last_name = remote.phonetic_last_name.clone();
                     contact.company = remote.company.clone();
                     contact.title = remote.title.clone();
                     contact.emails = remote.emails.clone();
                     contact.phones = remote.phones.clone();
                     contact.addresses = remote.addresses.clone();
+                    contact.urls = remote.urls.clone();
+                    contact.relations = remote.relations.clone();
+                    contact.custom_fields = remote.custom_fields.clone();
+                    contact.extra_vcard_lines = remote.extra_vcard_lines.clone();
                     contact.birthday = remote.birthday.clone();
+                    contact.anniversary = remote.anniversary.clone();
                     contact.notes = remote.notes.clone();
+                    contact.tags = remote.tags.clone();
+                    contact.raw_vcard = None;
                     if remote.avatar_bytes.is_some() {
                         contact.avatar_bytes = remote.avatar_bytes.clone();
                         contact.avatar_hash = remote.avatar_hash.clone();
                     }
                     contact.updated_at = Some(now);
                     let new_hash = compute_contact_hash(contact);
+                    let new_content_hash =
+                        contactscraft_core::compute_contact_content_hash(contact);
+                    let new_av_hash = contact.avatar_hash.clone();
                     if let Some(link) = contact.links.get_mut(&link_key) {
                         if let Some(etag) = &conflict.remote_etag {
                             link.etag = Some(etag.clone());
                         }
                         link.last_synced_hash = Some(new_hash);
+                        link.last_synced_avatar_hash = new_av_hash;
+                        link.metadata
+                            .insert("last_synced_remote_hash".to_owned(), new_content_hash);
                     }
                     contact.dirty_providers.retain(|p| p != &link_key);
                     let other_keys: Vec<String> = contact
@@ -2661,13 +2869,25 @@ impl Engine {
                     contact.first_name = custom.first_name;
                     contact.last_name = custom.last_name;
                     contact.nick_name = custom.nick_name;
+                    contact.pronouns = custom.pronouns;
+                    contact.phonetic_first_name = custom.phonetic_first_name;
+                    contact.phonetic_last_name = custom.phonetic_last_name;
                     contact.company = custom.company;
                     contact.title = custom.title;
                     contact.emails = custom.emails;
                     contact.phones = custom.phones;
                     contact.addresses = custom.addresses;
+                    contact.urls = custom.urls;
+                    contact.relations = custom.relations;
+                    contact.custom_fields = custom.custom_fields;
+                    contact.extra_vcard_lines = custom.extra_vcard_lines;
                     contact.birthday = custom.birthday;
+                    contact.anniversary = custom.anniversary;
                     contact.notes = custom.notes;
+                    contact.tags = custom.tags;
+                    contact.avatar_bytes = custom.avatar_bytes;
+                    contact.avatar_hash = custom.avatar_hash;
+                    contact.raw_vcard = None;
                     contact.updated_at = Some(now);
                     let linked_keys: Vec<String> = contact.links.keys().cloned().collect();
                     for key in linked_keys {

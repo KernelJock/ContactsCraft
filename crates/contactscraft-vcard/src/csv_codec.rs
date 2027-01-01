@@ -96,7 +96,14 @@ fn parse_row_to_contact(headers: &[String], cells: &[String]) -> Option<ParsedCo
         map.entry(header.clone()).or_insert_with(|| val.to_owned());
 
         let is_meta = header.contains("type") || header.contains("label");
-        if (header.contains("email") || header.contains("e mail")) && !is_meta {
+        let is_email_col = header
+            .split_whitespace()
+            .any(|w| matches!(w, "email" | "mail"))
+            || header.contains("e mail");
+        let is_phone_col = header
+            .split_whitespace()
+            .any(|w| matches!(w, "phone" | "mobile" | "cell" | "tel" | "telephone"));
+        if is_email_col && !is_meta {
             let label = if header.contains("work") {
                 "Work"
             } else if header.contains("home") {
@@ -105,11 +112,7 @@ fn parse_row_to_contact(headers: &[String], cells: &[String]) -> Option<ParsedCo
                 "Other"
             };
             email_cols.push((label.to_owned(), val.to_owned()));
-        } else if ["phone", "mobile", "cell", "tel", "telephone"]
-            .iter()
-            .any(|tok| header.contains(tok))
-            && !is_meta
-        {
+        } else if is_phone_col && !is_meta {
             let label = if header.contains("work") {
                 "Work"
             } else if header.contains("home") {
@@ -138,7 +141,12 @@ fn parse_row_to_contact(headers: &[String], cells: &[String]) -> Option<ParsedCo
     } else if first_name.is_empty()
         && let Some(full) = full_name
     {
-        first_name = full.to_owned();
+        let stripped = full
+            .trim()
+            .strip_suffix(&last_name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        first_name = stripped.unwrap_or(full.trim()).to_owned();
     }
 
     let company = first_of(

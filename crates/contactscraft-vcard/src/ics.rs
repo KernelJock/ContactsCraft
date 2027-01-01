@@ -17,6 +17,40 @@ fn escape_ics_text(raw: &str) -> String {
     out
 }
 
+fn is_valid_calendar_date(year: u32, month: u32, day: u32) -> bool {
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    day <= max_day
+}
+
+fn fold_ics_line(line: &str) -> String {
+    const MAX_OCTETS: usize = 75;
+    if line.len() <= MAX_OCTETS {
+        return line.to_owned();
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut col = 0usize;
+    for ch in line.chars() {
+        let width = ch.len_utf8();
+        if col > 0 && col + width > MAX_OCTETS {
+            out.push_str("\r\n ");
+            col = 1;
+        }
+        out.push(ch);
+        col += width;
+    }
+    out
+}
+
 /// Parse `YYYY-MM-DD`, `--MM-DD`, `YYYYMMDD`, or `--MMDD` into `(year_or_2000, month, day)`.
 fn parse_month_day(raw: &str) -> Option<(u32, u32, u32)> {
     let trimmed = raw.trim();
@@ -34,7 +68,7 @@ fn parse_month_day(raw: &str) -> Option<(u32, u32, u32)> {
         if parts.len() == 2 {
             let m: u32 = parts[0].parse().ok()?;
             let d: u32 = parts[1].parse().ok()?;
-            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+            if is_valid_calendar_date(2000, m, d) {
                 return Some((2000, m, d));
             }
         }
@@ -58,7 +92,7 @@ fn parse_month_day(raw: &str) -> Option<(u32, u32, u32)> {
         let d = parts.next()?.parse::<u32>().ok()?;
         (y, m, d)
     };
-    if (1900..=2999).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+    if (1900..=2999).contains(&y) && is_valid_calendar_date(y, m, d) {
         Some((y, m, d))
     } else {
         None
@@ -84,6 +118,7 @@ fn push_annual_event(
     lines: &mut Vec<String>,
     uid_prefix: &str,
     contact: &ParsedContact,
+    fallback_idx: usize,
     kind: &str,
     raw_date: &str,
 ) {
@@ -98,10 +133,19 @@ fn push_annual_event(
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().filter(|ch| !ch.is_control()).collect())
         .filter(|s: &String| !s.is_empty())
-        .unwrap_or_else(|| "contact".to_owned());
+        .unwrap_or_else(|| {
+            let slug: String = name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(24)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            format!("contact-{fallback_idx}-{slug}")
+        });
     let date_str = format!("{y:04}{m:02}{d:02}");
     lines.push("BEGIN:VEVENT".to_owned());
     lines.push(format!("UID:{uid_prefix}-{base_uid}@contactscraft.local"));
+    lines.push(format!("DTSTAMP:{date_str}T000000Z"));
     lines.push(format!("DTSTART;VALUE=DATE:{date_str}"));
     lines.push("RRULE:FREQ=YEARLY".to_owned());
     lines.push(format!(
@@ -129,16 +173,20 @@ pub fn write_birthdays_anniversaries_ics(contacts: &[ParsedContact]) -> String {
         "CALSCALE:GREGORIAN".to_owned(),
         "X-WR-CALNAME:ContactsCraft Birthdays & Anniversaries".to_owned(),
     ];
-    for contact in contacts {
+    for (idx, contact) in contacts.iter().enumerate() {
         if let Some(bday) = contact.birthday.as_deref() {
-            push_annual_event(&mut lines, "bday", contact, "Birthday", bday);
+            push_annual_event(&mut lines, "bday", contact, idx, "Birthday", bday);
         }
         if let Some(anniv) = contact.anniversary.as_deref() {
-            push_annual_event(&mut lines, "anniv", contact, "Anniversary", anniv);
+            push_annual_event(&mut lines, "anniv", contact, idx, "Anniversary", anniv);
         }
     }
     lines.push("END:VCALENDAR".to_owned());
-    let mut out = lines.join("\r\n");
+    let mut out = lines
+        .iter()
+        .map(|l| fold_ics_line(l))
+        .collect::<Vec<_>>()
+        .join("\r\n");
     out.push_str("\r\n");
     out
 }

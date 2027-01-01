@@ -1230,3 +1230,78 @@ fn first_run_wizard_preserves_pull_only_and_provider_when_opening_add_account()
     assert_eq!(app.ui_state().account_draft.step, 1);
     Ok(())
 }
+
+#[test]
+fn wave6_inspector_sync_is_dirty_edit_creds_and_pruning() -> Result<(), Box<dyn std::error::Error>>
+{
+    use contactscraft_core::{AccountConfig, AccountProfile, ProviderKind, SyncDirection};
+    use contactscraft_ui::ContactDraft;
+
+    // UI-03: is_dirty(None) catches extended fields.
+    let mut new_draft = ContactDraft::new_empty();
+    assert!(!new_draft.is_dirty(None));
+    new_draft.pronouns = "they/them".to_owned();
+    assert!(new_draft.is_dirty(None));
+
+    // UI-03: clean draft refreshes on background update; dirty draft sets warning.
+    let mut app = seeded_app()?;
+    let orig = app.ui_state().contacts[0].clone();
+    app.ui_state_mut().inspector = Some(ContactDraft::from_contact(&orig));
+    let mut bg_updated = orig.clone();
+    bg_updated.company = Some("SyncedCorp".to_owned());
+    app.dispatch(Command::UpdateContact {
+        contact: Box::new(bg_updated.clone()),
+    })?;
+    assert_eq!(
+        app.ui_state()
+            .inspector
+            .as_ref()
+            .map(|d| d.company.as_str()),
+        Some("SyncedCorp")
+    );
+
+    if let Some(d) = app.ui_state_mut().inspector.as_mut() {
+        d.title = "Unsaved Title".to_owned();
+    }
+    let mut bg_updated_2 = bg_updated;
+    bg_updated_2.company = Some("SyncedCorp2".to_owned());
+    app.dispatch(Command::UpdateContact {
+        contact: Box::new(bg_updated_2),
+    })?;
+    let open = app.ui_state().inspector.as_ref().ok_or("expected draft")?;
+    assert_eq!(open.title, "Unsaved Title");
+    assert!(open.remote_updated_warning);
+
+    // UI-05: EditCredentials prefills email & server_url.
+    app.dispatch(Command::AddAccount {
+        account: AccountConfig {
+            id: "cd-1".to_owned(),
+            name: "Work DAV".to_owned(),
+            provider: ProviderKind::CardDav,
+            enabled: true,
+            sync_direction: SyncDirection::TwoWay,
+            auto_sync_minutes: 15,
+            account_profile: AccountProfile::Work,
+            scoped_groups: Vec::new(),
+            account_email: Some("user@example.org".to_owned()),
+            server_url: Some("https://dav.example.org".to_owned()),
+            carddav_preset: Some("fastmail".to_owned()),
+            last_error: None,
+        },
+    })?;
+    app.open_modal(ActiveModal::EditCredentials("cd-1".to_owned()));
+    assert_eq!(app.ui_state().account_draft.apple_id, "user@example.org");
+    assert_eq!(
+        app.ui_state().account_draft.carddav_server_url,
+        "https://dav.example.org"
+    );
+
+    // UI-08: refresh() prunes stale selected_ids and focused_contact_id.
+    let ghost = Uuid::new_v4();
+    app.ui_state_mut().selected_ids.insert(ghost);
+    app.ui_state_mut().focused_contact_id = Some(ghost);
+    app.refresh();
+    assert!(!app.ui_state().selected_ids.contains(&ghost));
+    assert!(app.ui_state().focused_contact_id.is_none());
+    Ok(())
+}

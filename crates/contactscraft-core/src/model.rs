@@ -480,6 +480,10 @@ impl CanonicalContact {
             })
             .collect();
         let avatar_bytes = parsed.photo.map(|p| p.bytes);
+        let avatar_hash = avatar_bytes.as_deref().map(|bytes| {
+            use sha2::{Digest, Sha256};
+            hex::encode(Sha256::digest(bytes))
+        });
 
         Self {
             id,
@@ -504,6 +508,7 @@ impl CanonicalContact {
             notes: parsed.notes,
             raw_vcard: parsed.raw_vcard,
             updated_at: Some(now),
+            avatar_hash,
             avatar_bytes,
             ..Self::default()
         }

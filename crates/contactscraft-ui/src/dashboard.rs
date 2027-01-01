@@ -112,14 +112,18 @@ fn render_header_actions(
             }
             let sync_hint = if state.accounts.is_empty() {
                 "Connect a sync source first"
+            } else if state.sync_running {
+                "Sync already running"
             } else {
                 "Sync connected sources"
             };
-            if ui
-                .button(catalog.tr("Sync Now"))
-                .on_hover_text(sync_hint)
-                .clicked()
-            {
+            let sync_clicked = ui
+                .add_enabled_ui(!state.sync_running, |ui| {
+                    ui.button(catalog.tr("Sync Now")).on_hover_text(sync_hint)
+                })
+                .inner
+                .clicked();
+            if sync_clicked {
                 if state.accounts.is_empty() {
                     out.open_modal = Some((ActiveModal::AddAccount, None));
                 } else {

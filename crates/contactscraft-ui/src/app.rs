@@ -517,6 +517,15 @@ impl ContactsCraftApp {
                 {
                     self.state.account_draft.set_provider(acc.provider);
                     self.state.account_draft.name = acc.name;
+                    if let Some(email) = acc.account_email {
+                        self.state.account_draft.apple_id = email;
+                    }
+                    if let Some(preset) = acc.carddav_preset {
+                        self.state.account_draft.carddav_preset = preset;
+                    }
+                    if let Some(url) = acc.server_url {
+                        self.state.account_draft.carddav_server_url = url;
+                    }
                 }
             }
             _ => {}
@@ -554,6 +563,10 @@ impl ContactsCraftApp {
 
     /// Reload all cached view snapshots from the command-first engine.
     pub fn refresh(&mut self) {
+        let prev_inspector_was_clean = self.state.inspector.as_ref().is_some_and(|draft| {
+            !draft.is_new && !draft.is_dirty(self.state.contacts.iter().find(|c| c.id == draft.id))
+        });
+
         if let Ok(CommandOutput::Contacts { contacts }) =
             self.engine.dispatch(Command::ListContacts {
                 query: None,
@@ -563,6 +576,7 @@ impl ContactsCraftApp {
         {
             self.state.contacts = contacts;
         }
+        self.sync_inspector_draft_after_refresh(prev_inspector_was_clean);
         if let Ok(CommandOutput::Groups { groups }) = self.engine.dispatch(Command::ListGroups) {
             self.state.groups = groups;
         }
@@ -653,6 +667,72 @@ impl ContactsCraftApp {
         {
             self.state.filter_match_ids = Some(ids.into_iter().collect());
         }
+
+        self.prune_stale_ui_state();
+    }
+
+    fn sync_inspector_draft_after_refresh(&mut self, prev_inspector_was_clean: bool) {
+        let Some(draft) = self.state.inspector.clone() else {
+            return;
+        };
+        if draft.is_new {
+            return;
+        }
+        match self.state.contacts.iter().find(|c| c.id == draft.id) {
+            None => {
+                if prev_inspector_was_clean {
+                    self.state.inspector = None;
+                    self.state.inspector_discard_confirm = false;
+                    self.state.inspector_pending_draft = None;
+                } else if let Some(open) = self.state.inspector.as_mut() {
+                    open.remote_updated_warning = true;
+                }
+            }
+            Some(live) => {
+                let live_hash = contactscraft_core::compute_contact_hash(live);
+                if draft.base_contact_hash.as_deref() != Some(live_hash.as_str()) {
+                    if prev_inspector_was_clean {
+                        self.state.inspector = Some(ContactDraft::from_contact(live));
+                    } else if let Some(open) = self.state.inspector.as_mut() {
+                        open.remote_updated_warning = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn prune_stale_ui_state(&mut self) {
+        // UI-08: prune stale selections, focus, inline edits, and unbounded UI maps.
+        let live_contact_ids: std::collections::HashSet<uuid::Uuid> =
+            self.state.contacts.iter().map(|c| c.id).collect();
+        self.state
+            .selected_ids
+            .retain(|id| live_contact_ids.contains(id));
+        if self
+            .state
+            .focused_contact_id
+            .is_some_and(|id| !live_contact_ids.contains(&id))
+        {
+            self.state.focused_contact_id = None;
+        }
+        if self
+            .state
+            .inline_edit
+            .as_ref()
+            .is_some_and(|e| !live_contact_ids.contains(&e.contact_id))
+        {
+            self.state.inline_edit = None;
+        }
+        let live_cluster_ids: std::collections::HashSet<uuid::Uuid> =
+            self.state.duplicates.iter().map(|d| d.cluster_id).collect();
+        self.state
+            .merge_selections
+            .retain(|cid, _| live_cluster_ids.contains(cid));
+        let live_activity_ids: std::collections::HashSet<String> =
+            self.state.activity.iter().map(|e| e.id.clone()).collect();
+        self.state
+            .activity_toggled_ids
+            .retain(|id| live_activity_ids.contains(id));
     }
 
     fn move_row_focus(&mut self, forward: bool) {
@@ -708,7 +788,12 @@ impl ContactsCraftApp {
         let mut move_up = false;
         let mut enter = false;
 
+        let mut any_modifier = false;
+        let mut non_shift_modifier = false;
+
         ctx.input(|i| {
+            any_modifier = i.modifiers.any();
+            non_shift_modifier = i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt;
             cmd_k = i.modifiers.command && i.key_pressed(Key::K);
             cmd_z = i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z);
             cmd_redo = (i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::Z))
@@ -726,15 +811,25 @@ impl ContactsCraftApp {
             enter = i.key_pressed(Key::Enter);
         });
 
+        let modal_open = self.state.active_modal != ActiveModal::None;
+        let on_table_view = !matches!(
+            self.state.nav,
+            NavSection::Dashboard
+                | NavSection::SyncSources
+                | NavSection::Backups
+                | NavSection::Trash
+                | NavSection::Activity
+        );
+
         if cmd_k {
             self.open_modal(ActiveModal::CommandPalette);
-        } else if !wants_kb && cmd_redo && self.state.can_redo {
+        } else if !wants_kb && !modal_open && cmd_redo && self.state.can_redo {
             match self.dispatch(Command::Redo) {
                 Ok(CommandOutput::Redone { label }) => self.notify(format!("Redid: {label}")),
                 Ok(_) => {}
                 Err(err) => self.notify(err.to_string()),
             }
-        } else if !wants_kb && cmd_z && self.state.can_undo {
+        } else if !wants_kb && !modal_open && cmd_z && self.state.can_undo {
             match self.dispatch(Command::Undo) {
                 Ok(CommandOutput::Undone { label }) => self.notify(format!("Undid: {label}")),
                 Ok(_) => {}
@@ -743,7 +838,7 @@ impl ContactsCraftApp {
         } else if esc {
             if self.state.inline_edit.is_some() {
                 self.state.inline_edit = None;
-            } else if self.state.active_modal != ActiveModal::None {
+            } else if modal_open {
                 self.dismiss_active_modal();
             } else if self.state.inspector.is_some() {
                 if self.inspector_is_dirty() && !self.state.inspector_discard_confirm {
@@ -753,30 +848,30 @@ impl ContactsCraftApp {
                     self.state.inspector_discard_confirm = false;
                 }
             }
-        } else if !wants_kb
-            && self.state.inline_edit.is_none()
-            && self.state.active_modal == ActiveModal::None
-        {
-            if slash {
+        } else if !wants_kb && self.state.inline_edit.is_none() && !modal_open {
+            if !any_modifier && on_table_view && slash {
                 self.state.focus_search = true;
-            } else if key_n {
-                self.state.inspector = Some(ContactDraft::new_empty());
-            } else if key_s {
+            } else if !any_modifier && key_n {
+                self.request_open_inspector(ContactDraft::new_empty());
+            } else if !any_modifier && key_s && !self.state.sync_running {
+                self.state.sync_running = true;
                 self.pending_host_actions.push(HostAction::TriggerSync {
                     provider: None,
                     force: false,
                 });
-            } else if help {
+            } else if !non_shift_modifier && help {
                 self.open_modal(ActiveModal::Help);
-            } else if move_down {
+            } else if !any_modifier && on_table_view && move_down {
                 self.move_row_focus(true);
-            } else if move_up {
+            } else if !any_modifier && on_table_view && move_up {
                 self.move_row_focus(false);
-            } else if enter
+            } else if !any_modifier
+                && on_table_view
+                && enter
                 && let Some(id) = self.state.focused_contact_id
-                && let Some(contact) = self.state.contacts.iter().find(|c| c.id == id)
+                && let Some(contact) = self.state.contacts.iter().find(|c| c.id == id).cloned()
             {
-                self.state.inspector = Some(ContactDraft::from_contact(contact));
+                self.request_open_inspector(ContactDraft::from_contact(&contact));
             }
         }
     }
@@ -874,7 +969,7 @@ impl ContactsCraftApp {
         // Sleek top HeaderBar across the main workspace.
         let header_out = render_header_bar(ui, &mut self.state, &self.catalog, &palette);
         if let Some(draft) = header_out.open_inspector {
-            self.state.inspector = Some(draft);
+            self.request_open_inspector(draft);
         }
         if let Some(modal) = header_out.open_modal {
             self.open_modal(modal);
@@ -967,9 +1062,12 @@ impl ContactsCraftApp {
                         .push(HostAction::EnrichContact { contact_id });
                 }
                 InspectorAction::AcceptEnrichmentSuggestion(suggestion_id) => {
+                    let draft_clean = !self.inspector_is_dirty();
                     match self.dispatch(Command::AcceptEnrichmentSuggestion { suggestion_id }) {
                         Ok(CommandOutput::EnrichmentSuggestionApplied { contact, .. }) => {
-                            self.state.inspector = Some(ContactDraft::from_contact(&contact));
+                            if draft_clean {
+                                self.state.inspector = Some(ContactDraft::from_contact(&contact));
+                            }
                             self.notify("Applied enrichment suggestion");
                         }
                         Ok(_) => {}
@@ -1006,7 +1104,7 @@ impl ContactsCraftApp {
                         self.open_modal(modal);
                     }
                     if let Some(draft) = out.open_inspector {
-                        self.state.inspector = Some(draft);
+                        self.request_open_inspector(draft);
                     }
                     self.pending_host_actions.extend(out.host_actions);
                     self.run_command_list(out.commands);
@@ -1105,7 +1203,7 @@ impl ContactsCraftApp {
             &palette,
         );
         if let Some(draft) = modal_out.open_inspector {
-            self.state.inspector = Some(draft);
+            self.request_open_inspector(draft);
         }
         if let Some(nav) = modal_out.navigate {
             self.set_nav(nav);

@@ -136,7 +136,7 @@ fn should_keep_gfs_snapshot(
     if age <= Duration::days(3) {
         return true;
     }
-    if age <= Duration::days(daily_window_days) {
+    if Duration::try_days(daily_window_days).is_some_and(|w| age <= w) {
         return kept_days.insert(ts.date_naive());
     }
     if age <= Duration::days(365) {
@@ -168,7 +168,7 @@ fn prune_partition_gfs(
     }
     files.sort_by(|a, b| b.0.cmp(&a.0));
 
-    let daily_window_days = retention_count.max(3) as i64;
+    let daily_window_days = retention_count.clamp(3, 3650) as i64;
     let mut kept_days: HashSet<chrono::NaiveDate> = HashSet::new();
     let mut kept_months: HashSet<(i32, u32)> = HashSet::new();
     for (idx, (_name, path, parsed_ts)) in files.into_iter().enumerate() {
@@ -339,13 +339,16 @@ pub fn list_snapshots(
                 continue;
             };
             let meta = item.metadata().map_err(|e| CoreError::Io(e.to_string()))?;
+            let created_at = parse_snapshot_datetime(&ts)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or(ts);
             entries.push(BackupEntry {
                 id: format!("{}/{filename}", parsed_prov.as_dir_name()),
                 provider: parsed_prov,
                 reason,
                 filename,
                 path: item.path(),
-                created_at: ts,
+                created_at,
                 contact_count: count,
                 size_bytes: meta.len(),
             });

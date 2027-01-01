@@ -127,8 +127,16 @@ fn pending_reason_for_link(
     let link_key = account.id.trim().to_ascii_lowercase();
     let existing = contact
         .links
-        .get(&link_key)
-        .or_else(|| contact.links.get(provider_key));
+        .iter()
+        .find(|(k, _)| k.trim().to_ascii_lowercase() == link_key)
+        .map(|(_, v)| v)
+        .or_else(|| {
+            contact
+                .links
+                .iter()
+                .find(|(k, _)| k.trim().to_ascii_lowercase() == provider_key)
+                .map(|(_, v)| v)
+        });
 
     if let Some(link) = existing
         && link.read_only
@@ -145,11 +153,24 @@ fn pending_reason_for_link(
         }
         Some(link) => {
             let explicit_dirty = is_unlinked_create_queued(contact, provider_key, &link_key);
-            let hash_val = current_hash.get_or_insert_with(|| compute_contact_hash(contact));
-            let hash_mismatch = link.last_synced_hash.as_deref() != Some(hash_val.as_str());
+            let avatar_dirty = contact.avatar_hash.as_deref().is_some_and(|av| {
+                link.last_synced_avatar_hash.as_deref() != Some(av)
+                    && link.last_pushed_photo_hash.as_deref() != Some(av)
+            });
             let fields_dirty = explicit_dirty
-                || if link.last_synced_hash.is_some() {
-                    hash_mismatch
+                || if let Some(saved_hash) = link.last_synced_hash.as_deref() {
+                    if avatar_dirty {
+                        let baseline_with_old_avatar =
+                            crate::normalize::compute_contact_hash_with_avatar(
+                                contact,
+                                link.last_synced_avatar_hash.as_deref(),
+                            );
+                        baseline_with_old_avatar != saved_hash
+                    } else {
+                        let hash_val =
+                            current_hash.get_or_insert_with(|| compute_contact_hash(contact));
+                        saved_hash != hash_val.as_str()
+                    }
                 } else {
                     let link_pushed = link.last_pushed_at.or(contact.last_pushed_at);
                     match (contact.updated_at, link_pushed) {
@@ -158,10 +179,6 @@ fn pending_reason_for_link(
                         (None, _) => false,
                     }
                 };
-            let avatar_dirty = contact.avatar_hash.as_deref().is_some_and(|av| {
-                link.last_synced_avatar_hash.as_deref() != Some(av)
-                    && link.last_pushed_photo_hash.as_deref() != Some(av)
-            });
 
             if avatar_dirty && !fields_dirty {
                 Some(PendingChangeReason::PhotoUpdated)

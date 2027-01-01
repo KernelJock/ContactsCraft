@@ -506,10 +506,13 @@ fn main() -> ExitCode {
     let base = default_data_dir();
     let db_path = cli.db.unwrap_or_else(|| base.join("hub.db"));
     let backup_dir = cli.backup_dir.unwrap_or_else(|| base.join("backups"));
-    let creds_path = db_path.parent().map_or_else(
-        || base.join("credentials.json"),
-        |p| p.join("credentials.json"),
-    );
+    let creds_path = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from(".").join("credentials.json"),
+            |p| p.join("credentials.json"),
+        );
 
     let log_path = logging::init_logging(&base);
     contactscraft_sync::set_sync_logger(|level, message| match level {
@@ -519,7 +522,11 @@ fn main() -> ExitCode {
     });
     let data_dir = db_path
         .parent()
-        .map_or_else(|| base.clone(), std::path::Path::to_path_buf);
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("."),
+            std::path::Path::to_path_buf,
+        );
     let logs_dir = base.join("logs");
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

@@ -100,18 +100,18 @@ pub fn unfold_lines(block: &str) -> Vec<String> {
     let normalized = block.replace("\r\n", "\n").replace('\r', "\n");
     let mut unfolded: Vec<String> = Vec::new();
     for line in normalized.split('\n') {
-        if let Some(rest) = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t'))
-            && let Some(prev) = unfolded.last_mut()
-        {
-            prev.push_str(rest);
-            continue;
-        }
         if let Some(prev) = unfolded.last_mut()
             && prev.ends_with('=')
             && is_qp_header(prev)
         {
             prev.pop();
             prev.push_str(line);
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t'))
+            && let Some(prev) = unfolded.last_mut()
+        {
+            prev.push_str(rest);
             continue;
         }
         if !line.is_empty() {
@@ -230,10 +230,37 @@ fn sanitize_single_line(raw: &str) -> String {
 
 fn sanitize_param_token(raw: &str) -> String {
     raw.chars()
-        .filter(|c| !matches!(c, '\r' | '\n' | ':' | ';'))
+        .filter(|c| {
+            !matches!(c, '\r' | '\n' | ':' | ';' | '"' | '=' | ' ' | '\t') && !c.is_control()
+        })
         .collect::<String>()
         .trim()
         .to_ascii_uppercase()
+}
+
+fn split_segments_outside_quotes(input: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_quotes = false;
+    let mut start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == sep && !in_quotes {
+            out.push(&input[start..idx]);
+            start = idx + ch.len_utf8();
+        }
+    }
+    out.push(&input[start..]);
+    out
+}
+
+fn unquote_param(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .to_owned()
 }
 
 fn decode_quoted_printable(raw: &str, charset: Option<&str>) -> String {
@@ -305,7 +332,7 @@ fn normalize_vcard_bday(raw: &str) -> Option<String> {
 
 fn parse_content_line(raw: &str) -> Option<VcardLine> {
     let (lhs, raw_value) = split_outside_quotes(raw, ':')?;
-    let mut segments = lhs.split(';');
+    let mut segments = split_segments_outside_quotes(lhs, ';').into_iter();
     let raw_name = segments.next()?.trim();
     let (group, stripped_name) = match raw_name.rsplit_once('.') {
         Some((grp, prop)) if !grp.trim().is_empty() => {
@@ -325,9 +352,9 @@ fn parse_content_line(raw: &str) -> Option<VcardLine> {
             continue;
         }
         if let Some((k, v)) = seg.split_once('=') {
-            params.push((k.trim().to_ascii_uppercase(), v.trim().to_owned()));
+            params.push((k.trim().to_ascii_uppercase(), unquote_param(v)));
         } else {
-            params.push(("TYPE".to_owned(), seg.to_owned()));
+            params.push(("TYPE".to_owned(), unquote_param(seg)));
         }
     }
 
@@ -414,9 +441,13 @@ fn parse_photo_line(line: &VcardLine) -> Option<ParsedPhoto> {
     }
     let lower = val.to_ascii_lowercase();
     if lower.starts_with("data:")
-        && let Some((meta, b64)) = val.split_once(";base64,")
+        && let Some(pos) = lower.find(";base64,")
     {
-        let media_type = meta.strip_prefix("data:").unwrap_or("image/jpeg");
+        let media_type = val
+            .get(5..pos)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("image/jpeg");
+        let b64 = val.get(pos + ";base64,".len()..).unwrap_or("");
         let compact: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
         let bytes = BASE64_STANDARD.decode(compact).ok()?;
         return Some(ParsedPhoto {
@@ -426,12 +457,16 @@ fn parse_photo_line(line: &VcardLine) -> Option<ParsedPhoto> {
     }
 
     let is_base64 = param_value(&line.params, "ENCODING")
-        .is_some_and(|e| e.eq_ignore_ascii_case("b") || e.eq_ignore_ascii_case("base64"));
+        .is_some_and(|e| e.eq_ignore_ascii_case("b") || e.eq_ignore_ascii_case("base64"))
+        || has_type(&line.params, "BASE64");
     if !is_base64 {
         return None;
     }
-    let raw_type = param_value(&line.params, "TYPE")
-        .map(|t| t.trim().to_ascii_lowercase())
+    let raw_type = line
+        .params
+        .iter()
+        .find(|(k, v)| k == "TYPE" && !v.eq_ignore_ascii_case("BASE64"))
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "jpeg".to_owned());
     let media_type = if raw_type.contains('/') {
         raw_type
@@ -463,9 +498,13 @@ pub fn embed_vcard_photo(vcard: &str, jpeg_bytes: &[u8]) -> String {
     let lines = unfold_lines(vcard);
     let mut kept = Vec::with_capacity(lines.len() + 1);
     let mut end_line: Option<String> = None;
+    let mut is_v4 = false;
 
     for raw in lines {
         if let Some(line) = parse_content_line(&raw) {
+            if line.name == "VERSION" && line.value.trim().starts_with("4.") {
+                is_v4 = true;
+            }
             if line.name == "PHOTO" {
                 continue;
             }
@@ -479,7 +518,11 @@ pub fn embed_vcard_photo(vcard: &str, jpeg_bytes: &[u8]) -> String {
 
     if !jpeg_bytes.is_empty() {
         let encoded = BASE64_STANDARD.encode(jpeg_bytes);
-        kept.push(format!("PHOTO;ENCODING=b;TYPE=JPEG:{encoded}"));
+        if is_v4 {
+            kept.push(format!("PHOTO:data:image/jpeg;base64,{encoded}"));
+        } else {
+            kept.push(format!("PHOTO;ENCODING=b;TYPE=JPEG:{encoded}"));
+        }
     }
     kept.push(end_line.unwrap_or_else(|| "END:VCARD".to_owned()));
     join_folded_vcard(&kept)
@@ -983,9 +1026,23 @@ pub fn serialize_contact_vcard(contact: &ParsedContact, version: VcardVersion) -
         } else {
             sanitize_param_token(&addr.label)
         };
+        let has_structured = [
+            &addr.street,
+            &addr.city,
+            &addr.state,
+            &addr.zip,
+            &addr.country,
+        ]
+        .iter()
+        .any(|p| p.as_deref().is_some_and(|s| !s.trim().is_empty()));
+        let street_val = if has_structured {
+            addr.street.as_deref().unwrap_or("")
+        } else {
+            addr.formatted.as_deref().unwrap_or("")
+        };
         lines.push(format!(
             "ADR;TYPE={atype}:;;{};{};{};{};{}",
-            escape_vcard_text(addr.street.as_deref().unwrap_or("")),
+            escape_vcard_text(street_val),
             escape_vcard_text(addr.city.as_deref().unwrap_or("")),
             escape_vcard_text(addr.state.as_deref().unwrap_or("")),
             escape_vcard_text(addr.zip.as_deref().unwrap_or("")),
@@ -1010,19 +1067,25 @@ pub fn serialize_contact_vcard(contact: &ParsedContact, version: VcardVersion) -
     if let Some(photo) = &contact.photo
         && !photo.bytes.is_empty()
     {
+        let clean_media: String = photo
+            .media_type
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, ';' | ':' | ',' | ' ' | '"'))
+            .collect();
+        let media = if clean_media.is_empty() {
+            "image/jpeg"
+        } else {
+            clean_media.as_str()
+        };
         let encoded = BASE64_STANDARD.encode(&photo.bytes);
         match version {
             VcardVersion::V3_0 => {
-                let sub = photo
-                    .media_type
-                    .split('/')
-                    .nth(1)
-                    .unwrap_or("JPEG")
-                    .to_ascii_uppercase();
+                let sub = sanitize_param_token(media.split('/').nth(1).unwrap_or("JPEG"));
+                let sub = if sub.is_empty() { "JPEG" } else { sub.as_str() };
                 lines.push(format!("PHOTO;ENCODING=b;TYPE={sub}:{encoded}"));
             }
             VcardVersion::V4_0 => {
-                lines.push(format!("PHOTO:data:{};base64,{encoded}", photo.media_type));
+                lines.push(format!("PHOTO:data:{media};base64,{encoded}"));
             }
         }
     }

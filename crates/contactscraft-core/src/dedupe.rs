@@ -96,14 +96,18 @@ impl IgnoredPairs {
 
 struct UnionFind {
     parent: Vec<usize>,
-    best_edge: HashMap<usize, (f64, &'static str)>,
+    /// Tracks the minimum edge confidence in each component so transitive chaining
+    /// never promotes a fuzzy edge to exact (`1.0`).
+    edge_info: HashMap<usize, (f64, &'static str)>,
+    members: Vec<Vec<usize>>,
 }
 
 impl UnionFind {
     fn new(len: usize) -> Self {
         Self {
             parent: (0..len).collect(),
-            best_edge: HashMap::new(),
+            edge_info: HashMap::new(),
+            members: (0..len).map(|i| vec![i]).collect(),
         }
     }
 
@@ -116,28 +120,58 @@ impl UnionFind {
         x
     }
 
-    fn best_confidence(&mut self, x: usize) -> f64 {
+    fn min_confidence(&mut self, x: usize) -> f64 {
         let root = self.find(x);
-        self.best_edge.get(&root).map_or(0.0, |(c, _)| *c)
+        self.edge_info.get(&root).map_or(0.0, |(c, _)| *c)
+    }
+
+    fn can_link(
+        &mut self,
+        a: usize,
+        b: usize,
+        contacts: &[CanonicalContact],
+        ignored: &IgnoredPairs,
+    ) -> bool {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra == rb {
+            return true;
+        }
+        for &ma in &self.members[ra] {
+            for &mb in &self.members[rb] {
+                if ignored.contains(contacts[ma].id, contacts[mb].id) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn link(&mut self, a: usize, b: usize, confidence: f64, reason: &'static str) {
         let ra = self.find(a);
         let rb = self.find(b);
-        let ea = self.best_edge.get(&ra).copied().unwrap_or((0.0, ""));
-        let eb = self.best_edge.get(&rb).copied().unwrap_or((0.0, ""));
-        let new_root = if ra <= rb {
-            self.parent[rb] = ra;
-            ra
-        } else {
-            self.parent[ra] = rb;
-            rb
-        };
-        let winner = [ea, eb, (confidence, reason)]
+        let edge = (confidence, reason);
+        if ra == rb {
+            let cur = self.edge_info.get(&ra).copied();
+            let updated = match cur {
+                Some(prev) if confidence >= prev.0 => prev,
+                _ => edge,
+            };
+            self.edge_info.insert(ra, updated);
+            return;
+        }
+        let (new_root, old_root) = if ra <= rb { (ra, rb) } else { (rb, ra) };
+        self.parent[old_root] = new_root;
+        let old_members = std::mem::take(&mut self.members[old_root]);
+        self.members[new_root].extend(old_members);
+        let ea = self.edge_info.remove(&new_root);
+        let eb = self.edge_info.remove(&old_root);
+        let weakest = [ea, eb, Some(edge)]
             .into_iter()
-            .max_by(|x, y| x.0.total_cmp(&y.0))
-            .unwrap_or((confidence, reason));
-        self.best_edge.insert(new_root, winner);
+            .flatten()
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .unwrap_or(edge);
+        self.edge_info.insert(new_root, weakest);
     }
 }
 
@@ -172,7 +206,7 @@ fn evaluate_name_match(
             } else {
                 (t2, t1)
             };
-            if shorter.len() == 2 && longer.len() == 3 && longer[1].len() == 1 {
+            if shorter.len() == 2 && longer.len() == 3 && longer[1].chars().count() == 1 {
                 return Some((0.90, "Name match (middle initial)"));
             }
         }
@@ -189,6 +223,7 @@ fn cluster_exact_buckets(
     ignored: &IgnoredPairs,
     uf: &mut UnionFind,
     reason: &'static str,
+    block_transitive_ignored: bool,
 ) {
     for indices in buckets.into_values() {
         if indices.len() < 2 {
@@ -198,23 +233,41 @@ fn cluster_exact_buckets(
             for i in 0..indices.len() {
                 let a = indices[i];
                 for &b in &indices[i + 1..] {
-                    if ignored.contains(contacts[a].id, contacts[b].id) {
+                    let blocked = if block_transitive_ignored {
+                        !uf.can_link(a, b, contacts, ignored)
+                    } else {
+                        ignored.contains(contacts[a].id, contacts[b].id)
+                    };
+                    if blocked {
                         continue;
                     }
-                    if uf.find(a) != uf.find(b) || uf.best_confidence(a) < 1.0 {
+                    if uf.find(a) != uf.find(b) || uf.min_confidence(a) < 1.0 {
                         uf.link(a, b, 1.0, reason);
                     }
                 }
             }
         } else {
-            let anchor = indices[0];
-            for &other in &indices[1..] {
-                if ignored.contains(contacts[anchor].id, contacts[other].id) {
-                    continue;
+            // Find the first compatible anchor pair; avoid dropping the whole bucket when
+            // `indices[0]` happens to be ignored with other members.
+            let mut remaining = indices;
+            while remaining.len() >= 2 {
+                let anchor = remaining[0];
+                let mut unlinked = Vec::new();
+                for &other in &remaining[1..] {
+                    let blocked = if block_transitive_ignored {
+                        !uf.can_link(anchor, other, contacts, ignored)
+                    } else {
+                        ignored.contains(contacts[anchor].id, contacts[other].id)
+                    };
+                    if !blocked {
+                        if uf.find(anchor) != uf.find(other) || uf.min_confidence(anchor) < 1.0 {
+                            uf.link(anchor, other, 1.0, reason);
+                        }
+                    } else {
+                        unlinked.push(other);
+                    }
                 }
-                if uf.find(anchor) != uf.find(other) || uf.best_confidence(anchor) < 1.0 {
-                    uf.link(anchor, other, 1.0, reason);
-                }
+                remaining = unlinked;
             }
         }
     }
@@ -255,7 +308,7 @@ fn cluster_name_matches(contacts: &[CanonicalContact], ignored: &IgnoredPairs, u
                 if !seen_pairs.insert(pair) || ignored.contains(contacts[i].id, contacts[j].id) {
                     continue;
                 }
-                if uf.find(i) == uf.find(j) && uf.best_confidence(i) >= 0.92 {
+                if uf.find(i) == uf.find(j) && uf.min_confidence(i) >= 0.92 {
                     continue;
                 }
                 let ts1: HashSet<&str> = tokens_list[i].iter().map(String::as_str).collect();
@@ -303,8 +356,22 @@ pub fn find_duplicates(
         }
     }
 
-    cluster_exact_buckets(email_buckets, contacts, ignored, &mut uf, "Email match");
-    cluster_exact_buckets(phone_buckets, contacts, ignored, &mut uf, "Phone match");
+    cluster_exact_buckets(
+        email_buckets,
+        contacts,
+        ignored,
+        &mut uf,
+        "Email match",
+        false,
+    );
+    cluster_exact_buckets(
+        phone_buckets,
+        contacts,
+        ignored,
+        &mut uf,
+        "Phone match",
+        false,
+    );
     cluster_name_matches(contacts, ignored, &mut uf);
 
     let mut grouped: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -318,7 +385,7 @@ pub fn find_duplicates(
         .filter(|(_, members)| members.len() > 1)
         .map(|(root, members)| {
             let (confidence, reason) = uf
-                .best_edge
+                .edge_info
                 .get(&root)
                 .copied()
                 .unwrap_or((0.85, "Match detected"));
@@ -430,6 +497,73 @@ fn queue_dropped_remote_tombstones(
     tombstones
 }
 
+fn find_exact_clusters(
+    contacts: &[CanonicalContact],
+    ignored: &IgnoredPairs,
+) -> Vec<DuplicateCluster> {
+    if contacts.len() < 2 {
+        return Vec::new();
+    }
+    let mut uf = UnionFind::new(contacts.len());
+    let mut email_buckets: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut phone_buckets: HashMap<String, Vec<usize>> = HashMap::new();
+
+    for (idx, c) in contacts.iter().enumerate() {
+        for e in &c.emails {
+            let norm = normalize_email(&e.email);
+            if !norm.is_empty() {
+                email_buckets.entry(norm).or_default().push(idx);
+            }
+        }
+        for p in &c.phones {
+            for key in phone_match_keys(&p.number, p.country_code.as_deref()) {
+                phone_buckets.entry(key).or_default().push(idx);
+            }
+        }
+    }
+
+    cluster_exact_buckets(
+        email_buckets,
+        contacts,
+        ignored,
+        &mut uf,
+        "Email match",
+        true,
+    );
+    cluster_exact_buckets(
+        phone_buckets,
+        contacts,
+        ignored,
+        &mut uf,
+        "Phone match",
+        true,
+    );
+
+    let mut grouped: HashMap<usize, Vec<usize>> = HashMap::new();
+    for idx in 0..contacts.len() {
+        grouped.entry(uf.find(idx)).or_default().push(idx);
+    }
+    grouped
+        .into_iter()
+        .filter(|(_, members)| members.len() > 1)
+        .map(|(root, members)| {
+            let (confidence, reason) = uf
+                .edge_info
+                .get(&root)
+                .copied()
+                .unwrap_or((1.0, "Exact match"));
+            let ids: Vec<Uuid> = members.into_iter().map(|i| contacts[i].id).collect();
+            let cluster_id = Uuid::new_v5(&Uuid::NAMESPACE_DNS, ids[0].as_bytes());
+            DuplicateCluster {
+                cluster_id,
+                contacts: ids,
+                confidence,
+                reason: reason.to_owned(),
+            }
+        })
+        .collect()
+}
+
 fn address_dedupe_key(a: &crate::model::AddressEntry) -> String {
     if let Some(f) = a.formatted.as_deref()
         && !f.trim().is_empty()
@@ -437,14 +571,81 @@ fn address_dedupe_key(a: &crate::model::AddressEntry) -> String {
         return f.trim().to_ascii_lowercase();
     }
     format!(
-        "{}|{}",
+        "{}|{}|{}|{}|{}",
         a.street
             .as_deref()
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase(),
-        a.city.as_deref().unwrap_or("").trim().to_ascii_lowercase()
+        a.city.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+        a.state.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+        a.zip.as_deref().unwrap_or("").trim().to_ascii_lowercase(),
+        a.country
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase(),
     )
+}
+
+fn merge_extended_fields(merged: &mut CanonicalContact, other: &CanonicalContact) {
+    if merged.pronouns.is_none() && other.pronouns.is_some() {
+        merged.pronouns = other.pronouns.clone();
+    }
+    if merged.phonetic_first_name.is_none() && other.phonetic_first_name.is_some() {
+        merged.phonetic_first_name = other.phonetic_first_name.clone();
+    }
+    if merged.phonetic_last_name.is_none() && other.phonetic_last_name.is_some() {
+        merged.phonetic_last_name = other.phonetic_last_name.clone();
+    }
+    if merged.anniversary.is_none() && other.anniversary.is_some() {
+        merged.anniversary = other.anniversary.clone();
+    }
+    for u in &other.urls {
+        let key = u.url.trim().to_ascii_lowercase();
+        if !key.is_empty()
+            && !merged
+                .urls
+                .iter()
+                .any(|existing| existing.url.trim().to_ascii_lowercase() == key)
+        {
+            merged.urls.push(u.clone());
+        }
+    }
+    for rel in &other.relations {
+        let rk = rel.relation.trim().to_ascii_lowercase();
+        let nk = rel.name.trim().to_ascii_lowercase();
+        if !nk.is_empty()
+            && !merged.relations.iter().any(|existing| {
+                existing.relation.trim().to_ascii_lowercase() == rk
+                    && existing.name.trim().to_ascii_lowercase() == nk
+            })
+        {
+            merged.relations.push(rel.clone());
+        }
+    }
+    for cf in &other.custom_fields {
+        let lk = cf.label.trim().to_ascii_lowercase();
+        let vk = cf.value.trim();
+        if !vk.is_empty()
+            && !merged.custom_fields.iter().any(|existing| {
+                existing.label.trim().to_ascii_lowercase() == lk && existing.value.trim() == vk
+            })
+        {
+            merged.custom_fields.push(cf.clone());
+        }
+    }
+    for line in &other.extra_vcard_lines {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && !merged
+                .extra_vcard_lines
+                .iter()
+                .any(|existing| existing.trim() == trimmed)
+        {
+            merged.extra_vcard_lines.push(line.clone());
+        }
+    }
 }
 
 fn merge_member_into(
@@ -475,6 +676,7 @@ fn merge_member_into(
     if merged.birthday.is_none() && other.birthday.is_some() {
         merged.birthday = other.birthday.clone();
     }
+    merge_extended_fields(merged, other);
     for e in &other.emails {
         let key = normalize_email(&e.email);
         if !key.is_empty() && seen_emails.insert(key) {
@@ -671,7 +873,7 @@ pub fn merge_all_exact(
     ignored: &IgnoredPairs,
     now: DateTime<Utc>,
 ) -> ExactMergeResult {
-    let clusters: Vec<DuplicateCluster> = find_duplicates(contacts, ignored)
+    let clusters: Vec<DuplicateCluster> = find_exact_clusters(contacts, ignored)
         .into_iter()
         .filter(|c| c.confidence >= 1.0 && c.contacts.len() >= 2)
         .collect();
@@ -800,7 +1002,12 @@ pub fn find_hygiene_issues(contacts: &[CanonicalContact]) -> Vec<HygieneIssue> {
             });
         }
 
-        if !has_real_name && c.emails.is_empty() && c.phones.is_empty() {
+        let has_other_data = c.company.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || c.notes.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || !c.addresses.is_empty()
+            || !c.urls.is_empty()
+            || !c.custom_fields.is_empty();
+        if !has_real_name && c.emails.is_empty() && c.phones.is_empty() && !has_other_data {
             issues.push(HygieneIssue {
                 contact_id: c.id,
                 contact_name: display_name,

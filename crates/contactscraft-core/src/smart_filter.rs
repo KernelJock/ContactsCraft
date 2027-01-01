@@ -176,10 +176,29 @@ fn field_values(
         SmartFilterField::Address => contact
             .addresses
             .iter()
-            .filter_map(|a| a.formatted.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .filter_map(|a| {
+                if let Some(f) = a
+                    .formatted
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(f.to_owned());
+                }
+                let parts: Vec<&str> = [
+                    a.street.as_deref(),
+                    a.city.as_deref(),
+                    a.state.as_deref(),
+                    a.zip.as_deref(),
+                    a.country.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+                (!parts.is_empty()).then(|| parts.join(", "))
+            })
             .collect(),
         SmartFilterField::Notes => opt_vec(contact.notes.as_deref()),
         SmartFilterField::Name => {
@@ -236,7 +255,7 @@ fn matches_rule(
     groups: &[ContactGroup],
 ) -> bool {
     let vals = field_values(contact, rule.field, groups);
-    let needle = rule.value.trim().to_ascii_lowercase();
+    let needle = rule.value.trim().to_lowercase();
 
     if rule.field == SmartFilterField::Pinned {
         return match rule.operator {
@@ -244,26 +263,24 @@ fn matches_rule(
             SmartFilterOperator::IsNot => contact.pinned != is_truthy(&needle),
             SmartFilterOperator::IsNotEmpty => contact.pinned,
             SmartFilterOperator::IsEmpty => !contact.pinned,
-            SmartFilterOperator::Contains => vals
-                .iter()
-                .any(|v| v.to_ascii_lowercase().contains(&needle)),
-            SmartFilterOperator::NotContains => vals
-                .iter()
-                .all(|v| !v.to_ascii_lowercase().contains(&needle)),
+            SmartFilterOperator::Contains => {
+                vals.iter().any(|v| v.to_lowercase().contains(&needle))
+            }
+            SmartFilterOperator::NotContains => {
+                vals.iter().all(|v| !v.to_lowercase().contains(&needle))
+            }
         };
     }
 
     match rule.operator {
         SmartFilterOperator::IsEmpty => vals.is_empty(),
         SmartFilterOperator::IsNotEmpty => !vals.is_empty(),
-        SmartFilterOperator::Is => vals.iter().any(|v| v.to_ascii_lowercase() == needle),
-        SmartFilterOperator::IsNot => vals.iter().all(|v| v.to_ascii_lowercase() != needle),
-        SmartFilterOperator::Contains => vals
-            .iter()
-            .any(|v| v.to_ascii_lowercase().contains(&needle)),
-        SmartFilterOperator::NotContains => vals
-            .iter()
-            .all(|v| !v.to_ascii_lowercase().contains(&needle)),
+        SmartFilterOperator::Is => vals.iter().any(|v| v.to_lowercase() == needle),
+        SmartFilterOperator::IsNot => vals.iter().all(|v| v.to_lowercase() != needle),
+        SmartFilterOperator::Contains => vals.iter().any(|v| v.to_lowercase().contains(&needle)),
+        SmartFilterOperator::NotContains => {
+            vals.iter().all(|v| !v.to_lowercase().contains(&needle))
+        }
     }
 }
 

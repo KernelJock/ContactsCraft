@@ -86,6 +86,10 @@ pub fn list_trash(
     let mut items: Vec<TrashedContactView> = tombstones
         .iter()
         .filter_map(|t| {
+            if t.snapshot.is_none() && !t.provider_ids.is_empty() {
+                // Already purged from user-facing Trash; retained solely to push remote deletes.
+                return None;
+            }
             let age = tombstone_age_days(t.deleted_at, now);
             if age > TRASH_RETENTION_DAYS {
                 return None;
@@ -203,4 +207,34 @@ pub fn purge_trash(
             before - tombstones.len()
         }
     }
+}
+
+/// Permanently remove one contact (or all contacts when `None`) from user-facing Trash while
+/// retaining tombstones that still owe outbound remote deletions (with `snapshot = None`) so
+/// purged contacts do not resurrect on the next sync.
+pub fn purge_trash_preserving_pending(
+    tombstones: &mut Vec<DeletedContactTombstone>,
+    contact_id: Option<Uuid>,
+) -> usize {
+    let target = contact_id.map(|id| id.to_string());
+    let mut removed = 0usize;
+    let mut retained = Vec::with_capacity(tombstones.len());
+    for mut t in tombstones.drain(..) {
+        let matches = target.as_deref().is_none_or(|id| t.contact_id == id);
+        if !matches {
+            retained.push(t);
+            continue;
+        }
+        if t.provider_ids.is_empty() {
+            removed += 1;
+        } else {
+            if t.snapshot.is_some() {
+                removed += 1;
+            }
+            t.snapshot = None;
+            retained.push(t);
+        }
+    }
+    *tombstones = retained;
+    removed
 }

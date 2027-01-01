@@ -561,10 +561,13 @@ fn render_duplicates_tab(
                         });
                     }
                     if ui.button("Not a Duplicate").clicked() {
-                        let first = cluster.contacts[0];
-                        for &other in &cluster.contacts[1..] {
-                            out.commands
-                                .push(Command::IgnoreDuplicatePair { a: first, b: other });
+                        for i in 0..cluster.contacts.len() {
+                            for j in (i + 1)..cluster.contacts.len() {
+                                out.commands.push(Command::IgnoreDuplicatePair {
+                                    a: cluster.contacts[i],
+                                    b: cluster.contacts[j],
+                                });
+                            }
                         }
                     }
                 });
@@ -593,29 +596,7 @@ fn render_duplicates_tab(
 }
 
 fn provider_kind_from_key(src: &str) -> ProviderKind {
-    let lower = src.to_ascii_lowercase();
-    if lower.contains("google") {
-        ProviderKind::Google
-    } else if lower.contains("icloud") {
-        ProviderKind::ICloud
-    } else if lower.contains("m365") || lower.contains("microsoft") {
-        ProviderKind::M365
-    } else if lower.contains("yahoo") {
-        ProviderKind::Yahoo
-    } else if lower.contains("nextcloud") {
-        ProviderKind::Nextcloud
-    } else if lower.contains("carddav")
-        || lower.contains("fastmail")
-        || lower.contains("infomaniak")
-        || lower.contains("mailbox")
-        || lower.contains("posteo")
-    {
-        ProviderKind::CardDav
-    } else if lower.contains("macos") {
-        ProviderKind::MacOs
-    } else {
-        ProviderKind::Local
-    }
+    crate::icons::provider_kind_from_key(src)
 }
 
 fn render_merge_field_choices(
@@ -3432,7 +3413,8 @@ fn render_edit_credentials_modal(
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if is_oauth {
-                let can_browser = !state.account_draft.oauth_client_id.trim().is_empty();
+                let can_browser = !state.account_draft.oauth_client_id.trim().is_empty()
+                    && state.oauth_in_progress.is_none();
                 ui.add_enabled_ui(can_browser, |ui| {
                     if primary_button(ui, catalog.tr("Sign in with Browser"), palette).clicked() {
                         let client_secret = state
@@ -3470,9 +3452,16 @@ fn render_edit_credentials_modal(
                 } else {
                     account.server_url.clone().unwrap_or_default()
                 };
-                let can_login = !effective_url.trim().is_empty();
+                let can_login =
+                    !effective_url.trim().is_empty() && state.oauth_in_progress.is_none();
                 ui.add_enabled_ui(can_login, |ui| {
                     if primary_button(ui, "Sign in with Nextcloud", palette).clicked() {
+                        if account.server_url.as_deref() != Some(effective_url.trim()) {
+                            let mut updated = account.clone();
+                            updated.server_url = Some(effective_url.trim().to_owned());
+                            out.commands
+                                .push(Command::UpdateAccount { account: updated });
+                        }
                         out.host_actions.push(HostAction::StartNextcloudLogin {
                             account_id: account.id.clone(),
                             server_url: effective_url.trim().to_owned(),
@@ -3491,6 +3480,29 @@ fn render_edit_credentials_modal(
                         || !state.account_draft.carddav_server_url.trim().is_empty());
                 ui.add_enabled_ui(can_save, |ui| {
                     if primary_button(ui, "Save Credentials", palette).clicked() {
+                        let new_email = state.account_draft.apple_id.trim();
+                        let new_url = state.account_draft.carddav_server_url.trim();
+                        let new_preset = (account.provider == ProviderKind::CardDav)
+                            .then(|| state.account_draft.carddav_preset.trim())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let url_changed =
+                            !new_url.is_empty() && account.server_url.as_deref() != Some(new_url);
+                        let email_changed = account.account_email.as_deref() != Some(new_email);
+                        let preset_changed =
+                            new_preset.is_some() && account.carddav_preset != new_preset;
+                        if url_changed || email_changed || preset_changed {
+                            let mut updated = account.clone();
+                            updated.account_email = Some(new_email.to_owned());
+                            if !new_url.is_empty() {
+                                updated.server_url = Some(new_url.to_owned());
+                            }
+                            if let Some(p) = new_preset {
+                                updated.carddav_preset = Some(p);
+                            }
+                            out.commands
+                                .push(Command::UpdateAccount { account: updated });
+                        }
                         push_manual_credentials(&account.id, &state.account_draft, out);
                         state.account_draft.clear_secrets();
                         out.close = true;
@@ -4843,6 +4855,7 @@ fn render_conflict_resolution_modal(
     out: &mut ModalOutput,
 ) {
     Window::new("Resolve Sync Conflicts")
+        .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .resizable(false)
@@ -5015,6 +5028,7 @@ fn render_first_run_wizard_modal(
     out: &mut ModalOutput,
 ) {
     Window::new("Welcome to ContactsCraft — First-Run Safety Setup")
+        .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .resizable(false)
@@ -5281,6 +5295,7 @@ fn render_qr_code_modal(
     let vcard = contactscraft_engine::contact_qr_vcard(contact);
 
     Window::new(format!("vCard QR Code — {name}"))
+        .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .resizable(false)

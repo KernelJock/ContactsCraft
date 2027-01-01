@@ -695,3 +695,73 @@ fn ics_strips_crlf_from_uid_and_csv_neutralizes_spreadsheet_formulas() {
     // Phone numbers may legitimately keep leading '+' E.164 prefix.
     assert!(csv.contains("+14155550100"));
 }
+
+#[test]
+fn wave5_vcard_ics_csv_and_signature_edge_cases() -> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_vcard::{
+        ParsedAddress, ParsedContact, VcardVersion, embed_vcard_photo, parse_csv, parse_signature,
+        serialize_contact_vcard, write_birthdays_anniversaries_ics,
+    };
+
+    // Quote-aware params + formatted-only address round-trip + v4.0 photo embed.
+    let quoted = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Quote Test\r\nEMAIL;TYPE=\"work,internet\":q@example.org\r\nEND:VCARD\r\n";
+    let parsed_q = parse_vcards(quoted)?;
+    assert_eq!(parsed_q[0].emails[0].label, "Work");
+
+    let addr_only = ParsedContact {
+        first_name: "Addr".to_owned(),
+        addresses: vec![ParsedAddress {
+            label: "Home".to_owned(),
+            street: None,
+            city: None,
+            state: None,
+            zip: None,
+            country: None,
+            formatted: Some("100 Main St, Example City".to_owned()),
+        }],
+        ..ParsedContact::default()
+    };
+    let vc = serialize_contact_vcard(&addr_only, VcardVersion::V3_0);
+    let reparsed = parse_vcards(&vc)?;
+    assert_eq!(reparsed[0].addresses.len(), 1);
+
+    let v4_photo = embed_vcard_photo(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:V4\r\nEND:VCARD\r\n",
+        b"jpg",
+    );
+    assert!(v4_photo.contains("PHOTO:data:image/jpeg;base64,"));
+
+    // ICS unique UIDs when uid == None, DTSTAMP emitted, invalid date 2020-02-31 rejected.
+    let ics = write_birthdays_anniversaries_ics(&[
+        ParsedContact {
+            first_name: "One".to_owned(),
+            birthday: Some("1991-03-04".to_owned()),
+            ..ParsedContact::default()
+        },
+        ParsedContact {
+            first_name: "Two".to_owned(),
+            birthday: Some("1992-03-04".to_owned()),
+            ..ParsedContact::default()
+        },
+        ParsedContact {
+            first_name: "Invalid".to_owned(),
+            birthday: Some("2020-02-31".to_owned()),
+            ..ParsedContact::default()
+        },
+    ]);
+    assert!(ics.contains("DTSTAMP:"));
+    assert!(ics.contains("UID:bday-contact-0-one@contactscraft.local"));
+    assert!(ics.contains("UID:bday-contact-1-two@contactscraft.local"));
+    assert!(!ics.contains("Invalid's Birthday"));
+
+    // CSV must not treat "Hotel" or "Intel" as phone columns.
+    let csv = "First Name,Last Name,Hotel,Intel\nAda,Lovelace,Grand,Note1\n";
+    let rows = parse_csv(csv)?;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].phones.is_empty());
+
+    // Signature parser accepts non-ASCII uppercase names.
+    let sig = parse_signature("Best,\nÉlodie Martin\nEngineer at Northstar");
+    assert_eq!(sig.first_name.as_deref(), Some("Élodie"));
+    Ok(())
+}

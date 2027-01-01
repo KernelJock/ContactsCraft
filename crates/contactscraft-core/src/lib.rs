@@ -54,5 +54,5 @@ pub use snapshot::{
 };
 pub use trash::{
     TrashedContactView, create_tombstone, list_trash, prune_expired_trash, purge_trash,
-    restore_from_trash,
+    purge_trash_preserving_pending, restore_from_trash,
 };

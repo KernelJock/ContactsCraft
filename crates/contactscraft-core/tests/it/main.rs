@@ -893,3 +893,150 @@ fn audit_redacts_custom_secret_fields_spaced_keys_and_uppercase_app_passwords() 
             .is_some_and(|v| !v.contains("tok-do-not-leak") && v.contains("[REDACTED]"))
     );
 }
+
+#[test]
+fn wave5_core_dedupe_merge_hash_phone_planner_and_enrichment()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{
+        AddressEntry, CustomFieldEntry, HygieneIssueType, PendingChangeReason, ProviderKind,
+        ProviderLink, RelationEntry, UrlEntry, compute_contact_content_hash, compute_contact_hash,
+        compute_dry_run_plan, generate_domain_propagation_suggestions, merge_all_exact,
+        merge_contacts, parse_linkedin_serp_result,
+    };
+
+    // CORE-01: exact A-B + fuzzy B-C must NOT auto-merge C into exact merge.
+    let a = make_contact("Alice", "Smith", "alice@example.org", "");
+    let b = make_contact("Alice", "Smith", "alice@example.org", "");
+    let c = make_contact("Alice", "Smyth", "other@example.org", "");
+    let res = merge_all_exact(
+        &[a.clone(), b.clone(), c.clone()],
+        &IgnoredPairs::default(),
+        Utc::now(),
+    );
+    assert_eq!(res.merged_clusters, 1);
+    assert_eq!(res.contacts.len(), 2);
+    assert!(res.contacts.iter().any(|x| x.id == c.id));
+
+    // CORE-02: merge preserves extended fields.
+    let mut secondary = b.clone();
+    secondary.pronouns = Some("she/her".to_owned());
+    secondary.phonetic_first_name = Some("ah-liss".to_owned());
+    secondary.anniversary = Some("2020-05-01".to_owned());
+    secondary.urls.push(UrlEntry {
+        label: "Site".to_owned(),
+        url: "https://example.org".to_owned(),
+    });
+    secondary.relations.push(RelationEntry {
+        relation: "Manager".to_owned(),
+        name: "Bob".to_owned(),
+    });
+    secondary.custom_fields.push(CustomFieldEntry {
+        label: "Badge".to_owned(),
+        value: "A1".to_owned(),
+    });
+    let merged = merge_contacts(&[a.clone(), secondary], Some(a.id), None, Utc::now())?.merged;
+    assert_eq!(merged.pronouns.as_deref(), Some("she/her"));
+    assert_eq!(merged.phonetic_first_name.as_deref(), Some("ah-liss"));
+    assert_eq!(merged.anniversary.as_deref(), Some("2020-05-01"));
+    assert_eq!(merged.urls.len(), 1);
+    assert_eq!(merged.relations.len(), 1);
+    assert_eq!(merged.custom_fields.len(), 1);
+
+    // CORE-03: extended fields affect content hash.
+    let mut changed = a.clone();
+    changed.pronouns = Some("they/them".to_owned());
+    assert_ne!(
+        compute_contact_content_hash(&a),
+        compute_contact_content_hash(&changed)
+    );
+
+    // CORE-09: Italian landline preserves leading 0; pre-prefixed non-US code not doubled.
+    assert_eq!(
+        normalize_phone_e164("06 12345678", Some("IT")),
+        "+390612345678"
+    );
+    assert_eq!(
+        normalize_phone_e164("447700900123", Some("GB")),
+        "+447700900123"
+    );
+
+    // CORE-09: PhotoUpdated is reachable when only avatar_hash changed.
+    let mut photo_contact = make_contact("Pat", "Photo", "pat@example.org", "");
+    photo_contact.avatar_hash = Some("old-hash".to_owned());
+    let synced_hash = compute_contact_hash(&photo_contact);
+    photo_contact.avatar_hash = Some("new-hash".to_owned());
+    photo_contact.links.insert(
+        "g1".to_owned(),
+        ProviderLink {
+            provider: ProviderKind::Google,
+            remote_id: "people/1".to_owned(),
+            etag: None,
+            last_synced_hash: Some(synced_hash),
+            last_synced_avatar_hash: Some("old-hash".to_owned()),
+            last_pushed_photo_hash: None,
+            last_pushed_at: None,
+            raw_vcard: None,
+            read_only: false,
+            read_only_reason: None,
+            metadata: BTreeMap::new(),
+        },
+    );
+    let acc = AccountConfig {
+        id: "g1".to_owned(),
+        name: "G".to_owned(),
+        provider: ProviderKind::Google,
+        enabled: true,
+        sync_direction: SyncDirection::TwoWay,
+        auto_sync_minutes: 15,
+        account_profile: AccountProfile::All,
+        scoped_groups: Vec::new(),
+        account_email: None,
+        server_url: None,
+        carddav_preset: None,
+        last_error: None,
+    };
+    let plan = compute_dry_run_plan(&[photo_contact], &[], &[], &[], &[acc]);
+    assert!(
+        plan.items
+            .iter()
+            .any(|i| i.reason == PendingChangeReason::PhotoUpdated)
+    );
+
+    // CORE-09: company-only contact is NOT an EmptyStub.
+    let company_only = CanonicalContact {
+        id: Uuid::new_v4(),
+        company: Some("Acme Inc.".to_owned()),
+        ..CanonicalContact::default()
+    };
+    assert!(
+        !find_hygiene_issues(&[company_only])
+            .iter()
+            .any(|i| i.issue_type == HygieneIssueType::EmptyStub)
+    );
+
+    // CORE-09: domain propagation must not leak Home addresses as WorkAddress.
+    let mut cw1 = make_contact("One", "Peer", "one@northstar.example", "");
+    cw1.company = Some("Northstar".to_owned());
+    cw1.addresses.push(AddressEntry {
+        label: "Home".to_owned(),
+        street: Some("99 Private Ln".to_owned()),
+        city: Some("Nowhere".to_owned()),
+        ..AddressEntry::default()
+    });
+    let cw2 = make_contact("Two", "Peer", "two@northstar.example", "");
+    let suggs = generate_domain_propagation_suggestions(&[cw1, cw2], Utc::now());
+    assert!(
+        !suggs
+            .iter()
+            .any(|s| s.suggested_value.contains("Private Ln"))
+    );
+
+    // CORE-09: LinkedIn hyphenated title preserved.
+    let parsed_li = parse_linkedin_serp_result(
+        "Jean-Luc Picard - Co-Founder - Federation | LinkedIn",
+        "https://www.linkedin.com/in/jlpicard",
+        "",
+    );
+    assert!(parsed_li.iter().any(|(_, v, _)| v == "Co-Founder"));
+    Ok(())
+}

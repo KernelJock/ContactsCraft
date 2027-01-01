@@ -166,7 +166,7 @@ fn matches_nav(c: &CanonicalContact, state: &UiState) -> bool {
         NavSection::MissingPhone => c.phones.is_empty(),
         NavSection::MissingEmail => c.emails.is_empty(),
         NavSection::NoCompany => c.company.as_deref().is_none_or(|s| s.trim().is_empty()),
-        NavSection::Source(src) => c.links.contains_key(src) || c.source_accounts.contains_key(src),
+        NavSection::Source(src) => contact_matches_account_id(c, state, src),
         NavSection::SingleSource => contact_source_keys(c).len() <= 1,
         NavSection::Group(gid) => c.groups.contains(gid),
         NavSection::SmartFilter(_) => state
@@ -240,7 +240,14 @@ fn matches_letter(c: &CanonicalContact, letter: Option<char>, name_format: NameF
 fn account_display_name(acc: &contactscraft_core::AccountConfig) -> &str {
     let is_generic = matches!(
         acc.name.trim(),
-        "Google Contacts" | "Microsoft 365" | "Apple iCloud"
+        "Google Contacts"
+            | "Microsoft 365"
+            | "Apple iCloud"
+            | "Yahoo"
+            | "Yahoo Mail"
+            | "Nextcloud"
+            | "CardDAV"
+            | "Custom Server"
     );
     match acc.account_email.as_deref().map(str::trim) {
         Some(email) if !email.is_empty() && is_generic => email,
@@ -454,28 +461,40 @@ pub fn render_contacts_view(
             }
 
             let ctx = ui.ctx().clone();
+            let should_focus_row = state.scroll_to_focused;
             let layout_spec = RowLayout {
                 widths: &rendered_widths,
                 table_width,
                 row_height,
                 group_names: &group_names,
+                should_focus_row,
             };
             let mut vscroll = ScrollArea::vertical().auto_shrink([false, false]);
-            if state.scroll_to_focused
+            if should_focus_row
                 && let Some(fid) = state.focused_contact_id
                 && let Some(pos) = rows.iter().position(|c| c.id == fid)
             {
                 let target_y = (pos as f32 * row_height - row_height * 2.0).max(0.0);
                 vscroll = vscroll.vertical_scroll_offset(target_y);
-                state.scroll_to_focused = false;
             }
+            let mut inline_edit_visible = false;
+            let inline_edit_id = state.inline_edit.as_ref().map(|e| e.contact_id);
             vscroll.show_rows(ui, row_height, total_rows, |ui, range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for idx in range {
                     let contact = &rows[idx];
+                    if inline_edit_id == Some(contact.id) {
+                        inline_edit_visible = true;
+                    }
                     render_data_row(ui, &ctx, state, contact, &layout_spec, table_ctx, &mut out);
                 }
             });
+            if should_focus_row {
+                state.scroll_to_focused = false;
+            }
+            if inline_edit_id.is_some() && !inline_edit_visible {
+                state.inline_edit = None;
+            }
         });
 
     out
@@ -1557,6 +1576,7 @@ struct RowLayout<'a> {
     table_width: f32,
     row_height: f32,
     group_names: &'a HashMap<Uuid, String>,
+    should_focus_row: bool,
 }
 
 fn render_data_row(
@@ -1580,12 +1600,12 @@ fn render_data_row(
 
     let (row_rect, row_resp) = ui.allocate_exact_size(
         Vec2::new(layout.table_width, layout.row_height),
-        Sense::hover(),
+        Sense::focusable_noninteractive(),
     );
     row_resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Row, true, is_focused, &display_name)
     });
-    if state.focused_contact_id == Some(contact.id) && state.scroll_to_focused {
+    if state.focused_contact_id == Some(contact.id) && layout.should_focus_row {
         row_resp.request_focus();
     }
     let row_hovered = ui.rect_contains_pointer(row_rect);

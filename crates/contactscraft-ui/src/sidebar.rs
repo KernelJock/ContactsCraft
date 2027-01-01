@@ -670,15 +670,28 @@ fn render_sources_section(
     }
 }
 
-fn deletable_nav_row(
-    ui: &mut Ui,
+struct DeletableNavRow<'a> {
+    key: &'a str,
     selected: bool,
     icon: UiIcon,
-    label: &str,
+    label: &'a str,
     count: Option<usize>,
-    delete_tooltip: &str,
+    delete_tooltip: &'a str,
+}
+
+fn deletable_nav_row(
+    ui: &mut Ui,
+    spec: &DeletableNavRow<'_>,
     palette: &ThemePalette,
 ) -> (bool, bool) {
+    let DeletableNavRow {
+        key,
+        selected,
+        icon,
+        label,
+        count,
+        delete_tooltip,
+    } = *spec;
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 31.0), Sense::click());
     let hovered = ui.rect_contains_pointer(rect);
@@ -709,7 +722,7 @@ fn deletable_nav_row(
             egui::pos2(right_edge - 8.0, rect.center().y),
             Vec2::splat(16.0),
         );
-        let del_id = ui.scope_id().with(("cc_nav_del", label));
+        let del_id = ui.scope_id().with(("cc_nav_del", key));
         let del_resp = ui
             .interact(del_rect, del_id, Sense::click())
             .on_hover_text(delete_tooltip);
@@ -814,13 +827,18 @@ fn render_custom_filters(
 ) {
     for filter in &state.smart_filters {
         let selected = state.nav == NavSection::SmartFilter(filter.id.clone());
+        let del_tooltip = format!("Delete filter {}", filter.name);
+        let key = format!("filter:{}", filter.id);
         let (clicked, deleted) = deletable_nav_row(
             ui,
-            selected,
-            UiIcon::Bookmark,
-            &filter.name,
-            None,
-            &format!("Delete filter {}", filter.name),
+            &DeletableNavRow {
+                key: &key,
+                selected,
+                icon: UiIcon::Bookmark,
+                label: &filter.name,
+                count: None,
+                delete_tooltip: &del_tooltip,
+            },
             palette,
         );
         if deleted {
@@ -860,13 +878,18 @@ fn render_groups_section(
     }
     for group in &state.groups {
         let selected = state.nav == NavSection::Group(group.id);
+        let del_tooltip = format!("Delete group {}", group.name);
+        let key = format!("group:{}", group.id);
         let (clicked, deleted) = deletable_nav_row(
             ui,
-            selected,
-            UiIcon::Folder,
-            &group.name,
-            Some(group.members.len()),
-            &format!("Delete group {}", group.name),
+            &DeletableNavRow {
+                key: &key,
+                selected,
+                icon: UiIcon::Folder,
+                label: &group.name,
+                count: Some(group.members.len()),
+                delete_tooltip: &del_tooltip,
+            },
             palette,
         );
         if deleted {

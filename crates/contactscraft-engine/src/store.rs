@@ -117,15 +117,13 @@ CREATE TABLE IF NOT EXISTS enrichment_cache (
 impl HubStore {
     /// Open or create a WAL-mode SQLite database at `path` with busy timeout and normal sync.
     pub fn open(path: &Path) -> Result<Self, EngineError> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .map_err(|e| EngineError::Storage(format!("failed creating db dir: {e}")))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-                }
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             }
         }
         let conn = Connection::open(path)
@@ -665,21 +663,68 @@ impl HubStore {
         Self::load_enrichment_suggestions_conn(&self.conn)
     }
 
+    /// Load persisted backup settings (`retention_count`, `auto_backup_before_sync`) from `kv_meta`.
+    pub fn load_backup_settings(&self) -> Result<Option<(usize, bool)>, EngineError> {
+        match self.conn.query_row(
+            "SELECT json FROM kv_meta WHERE key = 'backup_settings'",
+            [],
+            |row| row.get::<_, String>(0),
+        ) {
+            Ok(text) => {
+                let val: serde_json::Value =
+                    serde_json::from_str(&text).map_err(|e| EngineError::Storage(e.to_string()))?;
+                let retention = val
+                    .get("retention_count")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|n| (n as usize).clamp(1, 500))
+                    .unwrap_or(30);
+                let auto_backup = val
+                    .get("auto_backup_before_sync")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                Ok(Some((retention, auto_backup)))
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(EngineError::Storage(e.to_string())),
+        }
+    }
+
+    /// Persist backup settings (`retention_count`, `auto_backup_before_sync`) in `kv_meta`.
+    pub fn save_backup_settings(
+        &mut self,
+        retention_count: usize,
+        auto_backup_before_sync: bool,
+    ) -> Result<(), EngineError> {
+        let json = serde_json::json!({
+            "retention_count": retention_count.clamp(1, 500),
+            "auto_backup_before_sync": auto_backup_before_sync,
+        })
+        .to_string();
+        self.conn
+            .execute(
+                "INSERT INTO kv_meta (key, json) VALUES ('backup_settings', ?1) \
+                 ON CONFLICT(key) DO UPDATE SET json = excluded.json",
+                params![json],
+            )
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
     /// Insert new enrichment suggestions, skipping any whose `(contact_id, field, value)`
     /// already exists in any status (`pending`, `accepted`, or `dismissed`).
     pub fn upsert_enrichment_suggestions(
         &mut self,
         suggestions: &[EnrichmentSuggestion],
     ) -> Result<usize, EngineError> {
-        let existing = self.load_enrichment_suggestions()?;
-        let mut seen: HashSet<(Uuid, EnrichmentField, String)> = existing
-            .iter()
-            .map(EnrichmentSuggestion::dedupe_key)
-            .collect();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| EngineError::Storage(e.to_string()))?;
+        let existing = Self::load_enrichment_suggestions_conn(&tx)?;
+        let mut seen: HashSet<(Uuid, EnrichmentField, String)> = existing
+            .iter()
+            .map(EnrichmentSuggestion::dedupe_key)
+            .collect();
         let mut inserted = 0usize;
         {
             let mut stmt = tx

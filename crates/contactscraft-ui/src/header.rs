@@ -351,16 +351,20 @@ fn render_sync_buttons(
             });
     } else if pending > 0 {
         let label = format!("{} ({pending})", catalog.tr("Sync Now"));
-        if icon_pill_button(
-            ui,
-            UiIcon::RefreshCw,
-            &label,
-            palette.warn,
-            palette.warn_soft,
-            palette.warn,
-        )
-        .on_hover_text("Run sync now (S)")
-        .clicked()
+        if ui
+            .add_enabled_ui(!state.sync_running, |ui| {
+                icon_pill_button(
+                    ui,
+                    UiIcon::RefreshCw,
+                    &label,
+                    palette.warn,
+                    palette.warn_soft,
+                    palette.warn,
+                )
+                .on_hover_text("Run sync now (S)")
+            })
+            .inner
+            .clicked()
         {
             out.host_actions.push(HostAction::TriggerSync {
                 provider: None,
@@ -374,16 +378,20 @@ fn render_sync_buttons(
         } else {
             "Sync connected sources (S)"
         };
-        if icon_pill_button(
-            ui,
-            UiIcon::RefreshCw,
-            catalog.tr("Sync Now"),
-            palette.text,
-            palette.control,
-            palette.border,
-        )
-        .on_hover_text(sync_hint)
-        .clicked()
+        if ui
+            .add_enabled_ui(!state.sync_running, |ui| {
+                icon_pill_button(
+                    ui,
+                    UiIcon::RefreshCw,
+                    catalog.tr("Sync Now"),
+                    palette.text,
+                    palette.control,
+                    palette.border,
+                )
+                .on_hover_text(sync_hint)
+            })
+            .inner
+            .clicked()
         {
             if state.accounts.is_empty() {
                 out.open_modal = Some(ActiveModal::AddAccount);

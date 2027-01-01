@@ -401,8 +401,10 @@ pub fn generate_domain_propagation_suggestions(
             .filter_map(|c| {
                 c.addresses
                     .iter()
-                    .find(|a| a.label.eq_ignore_ascii_case("work"))
-                    .or_else(|| c.addresses.first())
+                    .find(|a| {
+                        a.label.eq_ignore_ascii_case("work")
+                            || a.label.eq_ignore_ascii_case("business")
+                    })
                     .and_then(address_display_string)
             })
             .collect();
@@ -499,11 +501,15 @@ pub fn parse_linkedin_serp_result(
     let mut parsed_company: Option<String> = None;
 
     let base_title = strip_linkedin_suffix(title);
-    let parts: Vec<&str> = base_title
-        .split(['-', '–', '—', '|'])
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in base_title.split(['|', '–', '—']) {
+        for sub in segment.split(" - ") {
+            let trimmed = sub.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
 
     if parts.len() >= 3 {
         let role = parts[1];
