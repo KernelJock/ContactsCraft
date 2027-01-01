@@ -201,10 +201,14 @@ pub fn classify_macos_save_error_with_text(
     {
         return MacOsSaveErrorKind::MirroredOrFaultingContainer;
     }
-    if low.contains("code=206") || low.contains("skipped_read_only") {
+    if (low.contains("code=206") && low.contains("cnerrordomain"))
+        || low.contains("skipped_read_only")
+    {
         return MacOsSaveErrorKind::SkippedReadOnly;
     }
-    if low.contains("code=205") || low.contains("read_only_container") {
+    if (low.contains("code=205") && low.contains("cnerrordomain"))
+        || low.contains("read_only_container")
+    {
         return MacOsSaveErrorKind::ReadOnlyContainer;
     }
     if low.contains("code=200") && low.contains("cnerrordomain") {

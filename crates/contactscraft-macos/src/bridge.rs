@@ -46,7 +46,7 @@ impl SyncConnector for MacOsContactsConnector {
     fn check_health(&self) -> Result<(), SyncError> {
         #[cfg(target_os = "macos")]
         {
-            native::check_authorization()
+            native::check_authorization(false)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -226,38 +226,50 @@ mod native {
         });
         // SAFETY: `CNContactStore::new()` allocates a thread-safe store handle and
         // `requestAccessForEntityType:completionHandler:` retains/invokes the Objective-C block.
+        // Keep `store` alive until after the completion callback resolves or times out.
+        let store = unsafe { CNContactStore::new() };
+        // SAFETY: Calling `requestAccessForEntityType:completionHandler:` on the live store.
         unsafe {
-            let store = CNContactStore::new();
             store.requestAccessForEntityType_completionHandler(CNEntityType::Contacts, &block);
         }
-        match rx.recv_timeout(Duration::from_secs(30)) {
+        let outcome = match rx.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(msg)) => Err(SyncError::Auth(msg)),
             Err(_) => Err(SyncError::Auth(
                 "timed out waiting for macOS Contacts permission prompt".to_owned(),
             )),
-        }
+        };
+        drop(store);
+        outcome
     }
 
-    pub(crate) fn check_authorization() -> Result<(), SyncError> {
-        catch_objc("authorization check", || {
-            // SAFETY: Class method on `CNContactStore` is documented thread-safe and takes a plain
-            // `NSInteger` enum value with no borrowed pointers.
-            let status =
-                unsafe { CNContactStore::authorizationStatusForEntityType(CNEntityType::Contacts) };
-            match status {
-                CNAuthorizationStatus::Authorized | CNAuthorizationStatus::Limited => Ok(()),
-                CNAuthorizationStatus::NotDetermined => request_contacts_access(),
-                CNAuthorizationStatus::Denied => Err(SyncError::Auth(
-                    "macOS Contacts access denied; enable ContactsCraft in System Settings > Privacy & Security > Contacts".to_owned(),
-                )),
-                CNAuthorizationStatus::Restricted => Err(SyncError::Auth(
-                    "macOS Contacts access is restricted by system policy".to_owned(),
-                )),
-                _ => Err(SyncError::Auth(
-                    "macOS Contacts permission not yet granted; allow ContactsCraft in System Settings > Privacy & Security > Contacts".to_owned(),
-                )),
-            }
+    pub(crate) fn check_authorization(allow_prompt: bool) -> Result<(), SyncError> {
+        objc2::rc::autoreleasepool(|_| {
+            catch_objc("authorization check", || {
+                // SAFETY: Class method on `CNContactStore` is documented thread-safe and takes a plain
+                // `NSInteger` enum value with no borrowed pointers.
+                let status = unsafe {
+                    CNContactStore::authorizationStatusForEntityType(CNEntityType::Contacts)
+                };
+                match status {
+                    CNAuthorizationStatus::Authorized | CNAuthorizationStatus::Limited => Ok(()),
+                    CNAuthorizationStatus::NotDetermined if allow_prompt => {
+                        request_contacts_access()
+                    }
+                    CNAuthorizationStatus::NotDetermined => Err(SyncError::Auth(
+                        "macOS Contacts permission not yet requested; start a sync to prompt for access".to_owned(),
+                    )),
+                    CNAuthorizationStatus::Denied => Err(SyncError::Auth(
+                        "macOS Contacts access denied; enable ContactsCraft in System Settings > Privacy & Security > Contacts".to_owned(),
+                    )),
+                    CNAuthorizationStatus::Restricted => Err(SyncError::Auth(
+                        "macOS Contacts access is restricted by system policy".to_owned(),
+                    )),
+                    _ => Err(SyncError::Auth(
+                        "macOS Contacts permission not yet granted; allow ContactsCraft in System Settings > Privacy & Security > Contacts".to_owned(),
+                    )),
+                }
+            })
         })
     }
 
@@ -361,8 +373,12 @@ mod native {
 
     fn list_containers(store: &CNContactStore) -> Result<Vec<BridgedContainer>, SyncError> {
         let default_id = catch_objc("defaultContainerIdentifier", || {
-            // SAFETY: `defaultContainerIdentifier` is a read-only method returning a retained string.
-            Ok(unsafe { store.defaultContainerIdentifier().to_string() })
+            // SAFETY: `defaultContainerIdentifier` returns an `NSString * _Nullable` (may be nil
+            // under Limited Contacts access or when no default container is configured). Receiving
+            // `Option<Retained<NSString>>` prevents a Rust panic when Objective-C returns nil.
+            let id_opt: Option<Retained<NSString>> =
+                unsafe { objc2::msg_send![store, defaultContainerIdentifier] };
+            Ok(id_opt.map(|s| s.to_string()).unwrap_or_default())
         })
         .unwrap_or_default();
 
@@ -667,13 +683,15 @@ mod native {
     pub(crate) fn pull_blocking(
         enabled_cloud_providers: &HashSet<String>,
     ) -> Result<PullResult, SyncError> {
-        catch_objc("pull", || pull_blocking_inner(enabled_cloud_providers))
+        objc2::rc::autoreleasepool(|_| {
+            catch_objc("pull", || pull_blocking_inner(enabled_cloud_providers))
+        })
     }
 
     fn pull_blocking_inner(
         enabled_cloud_providers: &HashSet<String>,
     ) -> Result<PullResult, SyncError> {
-        check_authorization()?;
+        check_authorization(true)?;
         // SAFETY: `CNContactStore::new()` allocates a thread-safe store handle.
         let store = unsafe { CNContactStore::new() };
         let containers = list_containers(&store)?;
@@ -696,12 +714,14 @@ mod native {
                 Err((_, err)) => return Err(err),
             };
             for contact in list.iter() {
-                if let Ok(rec) = catch_objc("convert contact", || {
-                    Ok(cn_contact_to_record(contact, container, include_notes))
-                }) && seen_ids.insert(rec.remote_id.clone())
-                {
-                    records.push(rec);
-                }
+                objc2::rc::autoreleasepool(|_| {
+                    if let Ok(rec) = catch_objc("convert contact", || {
+                        Ok(cn_contact_to_record(contact, container, include_notes))
+                    }) && seen_ids.insert(rec.remote_id.clone())
+                    {
+                        records.push(rec);
+                    }
+                });
             }
         }
 
@@ -797,11 +817,8 @@ mod native {
                 contact.company.as_deref().unwrap_or(""),
             ));
             mutable.setJobTitle(&NSString::from_str(contact.title.as_deref().unwrap_or("")));
-            if include_notes
-                && mutable.isKeyAvailable(CNContactNoteKey)
-                && let Some(notes) = contact.notes.as_deref()
-            {
-                mutable.setNote(&NSString::from_str(notes));
+            if include_notes && mutable.isKeyAvailable(CNContactNoteKey) {
+                mutable.setNote(&NSString::from_str(contact.notes.as_deref().unwrap_or("")));
             }
 
             let emails: Vec<Retained<CNLabeledValue<NSString>>> = contact
@@ -863,12 +880,14 @@ mod native {
                 None => mutable.setBirthday(None),
             }
 
-            if update_photo
-                && let Some(bytes) = contact.avatar_bytes.as_deref()
-                && mutable.isKeyAvailable(CNContactImageDataKey)
-            {
-                let data = NSData::with_bytes(bytes);
-                mutable.setImageData(Some(&data));
+            if update_photo && mutable.isKeyAvailable(CNContactImageDataKey) {
+                match contact.avatar_bytes.as_deref() {
+                    Some(bytes) => {
+                        let data = NSData::with_bytes(bytes);
+                        mutable.setImageData(Some(&data));
+                    }
+                    None => mutable.setImageData(None),
+                }
             }
         }
     }
@@ -1043,13 +1062,15 @@ mod native {
         existing_id: Option<&str>,
         existing_avatar_hash: Option<&str>,
     ) -> Result<PushResult, SyncError> {
-        catch_objc("push", || {
-            push_blocking_inner(
-                enabled_cloud_providers,
-                contact,
-                existing_id,
-                existing_avatar_hash,
-            )
+        objc2::rc::autoreleasepool(|_| {
+            catch_objc("push", || {
+                push_blocking_inner(
+                    enabled_cloud_providers,
+                    contact,
+                    existing_id,
+                    existing_avatar_hash,
+                )
+            })
         })
     }
 
@@ -1091,7 +1112,7 @@ mod native {
         existing_id: Option<&str>,
         existing_avatar_hash: Option<&str>,
     ) -> Result<PushResult, SyncError> {
-        check_authorization()?;
+        check_authorization(true)?;
         // SAFETY: `CNContactStore::new()` allocates a thread-safe store handle.
         let store = unsafe { CNContactStore::new() };
         let mut include_notes = true;
@@ -1100,7 +1121,8 @@ mod native {
             || contact
                 .avatar_hash
                 .as_deref()
-                .is_some_and(|h| existing_avatar_hash != Some(h));
+                .is_some_and(|h| existing_avatar_hash != Some(h))
+            || (contact.avatar_hash.is_none() && existing_avatar_hash.is_some());
 
         if let Some(rid) = existing_id.filter(|s| !s.is_empty()) {
             if contact_in_skipped_mirrored_container(&store, rid, enabled_cloud_providers) {
@@ -1109,7 +1131,7 @@ mod native {
                     etag: None,
                     raw_vcard: None,
                     conflict: false,
-                    synced_avatar_hash: contact.avatar_hash.clone(),
+                    synced_avatar_hash: None,
                     skipped: true,
                     skip_reason: Some("mirrored_cloud_container".to_owned()),
                     metadata: BTreeMap::new(),
@@ -1217,8 +1239,10 @@ mod native {
         enabled_cloud_providers: &HashSet<String>,
         remote_id: &str,
     ) -> Result<bool, SyncError> {
-        catch_objc("delete", || {
-            delete_blocking_inner(enabled_cloud_providers, remote_id)
+        objc2::rc::autoreleasepool(|_| {
+            catch_objc("delete", || {
+                delete_blocking_inner(enabled_cloud_providers, remote_id)
+            })
         })
     }
 
@@ -1226,7 +1250,7 @@ mod native {
         enabled_cloud_providers: &HashSet<String>,
         remote_id: &str,
     ) -> Result<bool, SyncError> {
-        check_authorization()?;
+        check_authorization(true)?;
         // SAFETY: `CNContactStore::new()` allocates a thread-safe store handle.
         let store = unsafe { CNContactStore::new() };
         if contact_in_skipped_mirrored_container(&store, remote_id, enabled_cloud_providers) {

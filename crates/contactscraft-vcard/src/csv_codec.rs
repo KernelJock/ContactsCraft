@@ -279,12 +279,29 @@ pub fn parse_csv(content: &str) -> Result<Vec<ParsedContact>, VcardError> {
     Ok(contacts)
 }
 
-fn push_csv_row(out: &mut String, fields: &[&str]) {
-    for (idx, field) in fields.iter().enumerate() {
+fn neutralize_csv_formula(field: &str, allow_phone_prefix: bool) -> std::borrow::Cow<'_, str> {
+    let Some(first) = field.chars().next() else {
+        return std::borrow::Cow::Borrowed(field);
+    };
+    let risky = matches!(first, '=' | '@' | '\t' | '\r')
+        || (!allow_phone_prefix && matches!(first, '+' | '-'));
+    if risky {
+        let mut out = String::with_capacity(field.len() + 1);
+        out.push('\'');
+        out.push_str(field);
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(field)
+    }
+}
+
+fn push_csv_row(out: &mut String, fields: &[(&str, bool)]) {
+    for (idx, (field, allow_phone_prefix)) in fields.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
-        craft_csv::push_field(out, field, ',');
+        let safe = neutralize_csv_formula(field, *allow_phone_prefix);
+        craft_csv::push_field(out, &safe, ',');
     }
     out.push('\n');
 }
@@ -316,20 +333,20 @@ pub fn write_contacts_csv(contacts: &[ParsedContact]) -> String {
         push_csv_row(
             &mut out,
             &[
-                &c.first_name,
-                &c.last_name,
-                email,
-                primary_phone,
-                mobile_phone,
-                c.company.as_deref().unwrap_or(""),
-                c.title.as_deref().unwrap_or(""),
-                addr.and_then(|a| a.street.as_deref()).unwrap_or(""),
-                addr.and_then(|a| a.city.as_deref()).unwrap_or(""),
-                addr.and_then(|a| a.state.as_deref()).unwrap_or(""),
-                addr.and_then(|a| a.zip.as_deref()).unwrap_or(""),
-                addr.and_then(|a| a.country.as_deref()).unwrap_or(""),
-                &groups_joined,
-                c.notes.as_deref().unwrap_or(""),
+                (&c.first_name, false),
+                (&c.last_name, false),
+                (email, false),
+                (primary_phone, true),
+                (mobile_phone, true),
+                (c.company.as_deref().unwrap_or(""), false),
+                (c.title.as_deref().unwrap_or(""), false),
+                (addr.and_then(|a| a.street.as_deref()).unwrap_or(""), false),
+                (addr.and_then(|a| a.city.as_deref()).unwrap_or(""), false),
+                (addr.and_then(|a| a.state.as_deref()).unwrap_or(""), false),
+                (addr.and_then(|a| a.zip.as_deref()).unwrap_or(""), false),
+                (addr.and_then(|a| a.country.as_deref()).unwrap_or(""), false),
+                (&groups_joined, false),
+                (c.notes.as_deref().unwrap_or(""), false),
             ],
         );
     }

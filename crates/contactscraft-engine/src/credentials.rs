@@ -70,6 +70,7 @@ fn process_cred_mutex() -> &'static Mutex<()> {
 
 struct FileLockGuard {
     lock_path: PathBuf,
+    token: String,
 }
 
 impl FileLockGuard {
@@ -80,11 +81,12 @@ impl FileLockGuard {
             .unwrap_or_else(|| std::ffi::OsString::from("credentials"));
         lock_name.push(".lock");
         let lock_path = target.with_file_name(lock_name);
-        if let Some(parent) = lock_path.parent() {
+        if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)
                 .map_err(|e| EngineError::Storage(format!("failed creating cred dir: {e}")))?;
         }
 
+        let token = Uuid::new_v4().to_string();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match OpenOptions::new()
@@ -93,8 +95,8 @@ impl FileLockGuard {
                 .open(&lock_path)
             {
                 Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Ok(Self { lock_path });
+                    let _ = writeln!(f, "{} {token}", std::process::id());
+                    return Ok(Self { lock_path, token });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                     let stale = fs::metadata(&lock_path)
@@ -125,7 +127,11 @@ impl FileLockGuard {
 
 impl Drop for FileLockGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.lock_path);
+        if let Ok(contents) = fs::read_to_string(&self.lock_path)
+            && contents.contains(&self.token)
+        {
+            let _ = fs::remove_file(&self.lock_path);
+        }
     }
 }
 
@@ -257,6 +263,8 @@ pub trait KeyringBackend: Send + Sync + std::fmt::Debug {
     fn set_secret(&self, payload: &str) -> Result<(), String>;
     /// Delete the secret entry if present.
     fn delete_secret(&self) -> Result<(), String>;
+    /// Invalidate any in-process read cache so the next read fetches from the backing store.
+    fn invalidate_cache(&self) {}
 }
 
 /// Process-scoped cache and denial circuit breaker for OS keyring reads.
@@ -275,6 +283,15 @@ enum KeyringCacheEntry {
     Denied(String),
 }
 
+fn is_permanent_keyring_denial(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("denied")
+        || low.contains("cancel")
+        || low.contains("interaction")
+        || low.contains("not allowed")
+        || low.contains("user declined")
+}
+
 impl KeyringCache {
     /// Process-wide cache shared by all [`NativeKeyringBackend`] handles.
     #[must_use]
@@ -283,29 +300,48 @@ impl KeyringCache {
         GLOBAL.get_or_init(KeyringCache::default)
     }
 
-    /// Return a cached secret (or cached denial error), invoking `loader` at most once per key.
+    /// Remove any cached entry for `key` so the next read refreshes from the OS keyring.
+    pub fn invalidate(&self, key: &str) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(key);
+    }
+
+    /// Return a cached secret (or cached denial error), invoking `loader` without holding the
+    /// cache mutex so slow OS Keychain prompts never stall unrelated UI reads.
     pub fn get_secret(
         &self,
         key: &str,
         loader: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<Option<String>, String> {
+        {
+            let guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = guard.get(key) {
+                return match entry {
+                    KeyringCacheEntry::Loaded(val) => Ok(val.clone()),
+                    KeyringCacheEntry::Denied(err) => Err(err.clone()),
+                };
+            }
+        }
+        let outcome = loader();
         let mut guard = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = guard.get(key) {
-            return match entry {
-                KeyringCacheEntry::Loaded(val) => Ok(val.clone()),
-                KeyringCacheEntry::Denied(err) => Err(err.clone()),
-            };
-        }
-        match loader() {
+        match outcome {
             Ok(val) => {
                 guard.insert(key.to_owned(), KeyringCacheEntry::Loaded(val.clone()));
                 Ok(val)
             }
             Err(err) => {
-                guard.insert(key.to_owned(), KeyringCacheEntry::Denied(err.clone()));
+                if is_permanent_keyring_denial(&err) {
+                    guard.insert(key.to_owned(), KeyringCacheEntry::Denied(err.clone()));
+                }
                 Err(err)
             }
         }
@@ -318,11 +354,11 @@ impl KeyringCache {
         payload: &str,
         writer: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
+        writer()?;
         let mut guard = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        writer()?;
         guard.insert(
             key.to_owned(),
             KeyringCacheEntry::Loaded(Some(payload.to_owned())),
@@ -336,11 +372,11 @@ impl KeyringCache {
         key: &str,
         deleter: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
+        deleter()?;
         let mut guard = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        deleter()?;
         guard.insert(key.to_owned(), KeyringCacheEntry::Loaded(None));
         Ok(())
     }
@@ -358,8 +394,15 @@ impl NativeKeyringBackend {
     /// Create a native keyring handle scoped to a specific workspace credential path.
     #[must_use]
     pub fn for_path(legacy_path: &Path) -> Self {
+        let canonical = legacy_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .and_then(|p| p.canonicalize().ok())
+            .zip(legacy_path.file_name())
+            .map(|(dir, name)| dir.join(name))
+            .unwrap_or_else(|| legacy_path.to_path_buf());
         let mut hasher = Sha256::new();
-        hasher.update(legacy_path.to_string_lossy().as_bytes());
+        hasher.update(canonical.to_string_lossy().as_bytes());
         let digest = hex::encode(hasher.finalize());
         let short = &digest[..16];
         Self {
@@ -405,25 +448,36 @@ impl KeyringBackend for NativeKeyringBackend {
             }
         })
     }
+
+    fn invalidate_cache(&self) {
+        KeyringCache::global().invalidate(&self.cache_key());
+    }
 }
 
 /// Credential store backed by the native OS Keychain / Credential Manager / Secret Service.
 #[derive(Debug)]
 pub struct OsKeyringCredentialStore {
     backend: Box<dyn KeyringBackend>,
+    lock_target: Option<PathBuf>,
 }
 
 impl OsKeyringCredentialStore {
     /// Create an OS keyring credential store with an explicit backend (useful for testing).
     #[must_use]
     pub fn with_backend(backend: Box<dyn KeyringBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            lock_target: None,
+        }
     }
 
     /// Create an OS keyring credential store scoped to `legacy_path`.
     #[must_use]
     pub fn for_path(legacy_path: &Path) -> Self {
-        Self::with_backend(Box::new(NativeKeyringBackend::for_path(legacy_path)))
+        Self {
+            backend: Box::new(NativeKeyringBackend::for_path(legacy_path)),
+            lock_target: Some(legacy_path.with_extension("keyring")),
+        }
     }
 
     fn read_map(&self) -> Result<HashMap<String, ProviderCredentials>, EngineError> {
@@ -468,6 +522,11 @@ impl CredentialStore for OsKeyringCredentialStore {
         let _in_proc = process_cred_mutex()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _file_lock = match self.lock_target.as_deref() {
+            Some(path) => Some(FileLockGuard::acquire(path)?),
+            None => None,
+        };
+        self.backend.invalidate_cache();
         let mut map = self.read_map()?;
         map.insert(account_id.to_owned(), creds);
         self.write_map(&map)
@@ -477,6 +536,11 @@ impl CredentialStore for OsKeyringCredentialStore {
         let _in_proc = process_cred_mutex()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _file_lock = match self.lock_target.as_deref() {
+            Some(path) => Some(FileLockGuard::acquire(path)?),
+            None => None,
+        };
+        self.backend.invalidate_cache();
         let mut map = self.read_map()?;
         map.remove(account_id);
         self.write_map(&map)
@@ -530,26 +594,41 @@ impl DesktopCredentialStore {
     /// keychain).
     #[must_use]
     pub fn open_with_backend(legacy_file_path: PathBuf, backend: Box<dyn KeyringBackend>) -> Self {
-        let keyring_store = OsKeyringCredentialStore::with_backend(backend);
-        if let Ok(mut existing) = keyring_store.read_map() {
-            if legacy_file_path.is_file() {
-                let legacy = FileCredentialStore::new(legacy_file_path.clone());
-                if let Ok(legacy_map) = legacy.load_all() {
-                    if !legacy_map.is_empty() {
-                        for (k, v) in legacy_map {
-                            existing.entry(k).or_insert(v);
-                        }
-                        if keyring_store.write_map(&existing).is_ok() {
+        let _in_proc = process_cred_mutex()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _file_lock = FileLockGuard::acquire(&legacy_file_path).ok();
+        let keyring_store = OsKeyringCredentialStore {
+            backend,
+            lock_target: Some(legacy_file_path.with_extension("keyring")),
+        };
+        match keyring_store.read_map() {
+            Ok(mut existing) => {
+                if legacy_file_path.is_file() {
+                    let legacy = FileCredentialStore::new(legacy_file_path.clone());
+                    if let Ok(legacy_map) = legacy.read_map() {
+                        if !legacy_map.is_empty() {
+                            for (k, v) in legacy_map {
+                                existing.entry(k).or_insert(v);
+                            }
+                            if keyring_store.write_map(&existing).is_ok() {
+                                let _ = fs::remove_file(&legacy_file_path);
+                            }
+                        } else {
                             let _ = fs::remove_file(&legacy_file_path);
                         }
-                    } else {
-                        let _ = fs::remove_file(&legacy_file_path);
                     }
                 }
+                return Self {
+                    inner: DesktopCredentialInner::Keyring(keyring_store),
+                };
             }
-            return Self {
-                inner: DesktopCredentialInner::Keyring(keyring_store),
-            };
+            Err(err) => {
+                eprintln!(
+                    "warning: OS keyring unavailable ({err}); falling back to owner-only file credential store at {}",
+                    legacy_file_path.display()
+                );
+            }
         }
         Self {
             inner: DesktopCredentialInner::File(FileCredentialStore::new(legacy_file_path)),

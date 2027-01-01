@@ -1173,7 +1173,8 @@ fn clear_stale_sync_lease_and_activity_refreshes_across_engines()
     let backups = base.join("backups");
 
     let mut store = contactscraft_engine::HubStore::open(&db)?;
-    assert!(store.try_acquire_sync_lease("dead-pid", chrono::Utc::now(), 300)?);
+    let stale_ts = chrono::Utc::now() - chrono::Duration::seconds(180);
+    assert!(store.try_acquire_sync_lease("dead-pid", stale_ts, 300)?);
     assert!(!store.try_acquire_sync_lease("other-pid", chrono::Utc::now(), 300)?);
 
     let mut engine_a = Engine::open(
@@ -1343,13 +1344,13 @@ fn desktop_credential_store_migrates_legacy_file_and_falls_back_when_unavailable
 #[test]
 fn resync_contact_and_conflict_resolution_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     use contactscraft_core::{ProviderKind, ProviderLink};
-    use contactscraft_engine::{ConflictResolution, HubStore, SyncConflict};
+    use contactscraft_engine::{ConflictResolution, SyncConflict};
 
     let base = make_temp_dir("conflict_resync")?;
     let db = base.join("hub.db");
     let backups = base.join("backups");
 
-    let mut store = HubStore::open(&db)?;
+    let mut store = contactscraft_engine::HubStore::open(&db)?;
     let mut ws = store.load_workspace()?;
     let cid = Uuid::new_v4();
     let mut local_contact = CanonicalContact {
@@ -1778,6 +1779,190 @@ fn enrichment_suggestions_sqlite_cache_dedupe_accept_and_dismiss()
     assert!(
         all.iter()
             .any(|s| s.id == extra_id && s.status == EnrichmentStatus::Dismissed)
+    );
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_engine_edits_and_deletes_merge_without_lost_updates_and_reload_clears_undo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let base = make_temp_dir("wave2_concurrency")?;
+    let db = base.join("hub.db");
+    let backups = base.join("backups");
+
+    let mut eng_a = Engine::open(
+        &db,
+        backups.clone(),
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    let mut eng_b = Engine::open(
+        &db,
+        backups,
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+
+    let c1 = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Alice".to_owned(),
+        ..CanonicalContact::default()
+    };
+    let c2 = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Bob".to_owned(),
+        ..CanonicalContact::default()
+    };
+    let c3 = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Carol".to_owned(),
+        ..CanonicalContact::default()
+    };
+
+    eng_a.dispatch(Command::CreateContact {
+        contact: Box::new(c1.clone()),
+    })?;
+    eng_a.dispatch(Command::CreateContact {
+        contact: Box::new(c2.clone()),
+    })?;
+
+    // Engine B sees c1 and c2, edits c1 and deletes c2.
+    eng_b.dispatch(Command::UpdateContact {
+        contact: Box::new(CanonicalContact {
+            company: Some("Concurrent Corp".to_owned()),
+            ..c1.clone()
+        }),
+    })?;
+    eng_b.dispatch(Command::DeleteContact { id: c2.id })?;
+
+    // Engine A creates c3 using its pre-B snapshot; atomic compare-and-merge preserves B's delete and edit.
+    eng_a.dispatch(Command::CreateContact {
+        contact: Box::new(c3.clone()),
+    })?;
+    let CommandOutput::Contacts { contacts } = eng_a.dispatch(Command::ListContacts {
+        query: None,
+        group_id: None,
+        profile: None,
+    })?
+    else {
+        return Err("expected Contacts".into());
+    };
+    assert!(contacts.iter().any(|c| c.id == c3.id));
+    assert!(
+        !contacts.iter().any(|c| c.id == c2.id),
+        "concurrently deleted contact must not be resurrected"
+    );
+    assert_eq!(
+        contacts
+            .iter()
+            .find(|c| c.id == c1.id)
+            .and_then(|c| c.company.as_deref()),
+        Some("Concurrent Corp")
+    );
+
+    // Reload clears undo stack so Undo cannot wipe externally committed state.
+    eng_a.reload()?;
+    assert!(eng_a.dispatch(Command::Undo).is_err());
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn sync_lease_stale_only_clear_and_renew() -> Result<(), Box<dyn std::error::Error>> {
+    let base = make_temp_dir("wave2_lease")?;
+    let db = base.join("hub.db");
+    let mut store = contactscraft_engine::HubStore::open(&db)?;
+    let now = chrono::Utc::now();
+
+    assert!(store.try_acquire_sync_lease("owner-a", now, 120)?);
+    // Fresh active lease must NOT be cleared.
+    assert!(!store.clear_stale_sync_lease(now + chrono::Duration::seconds(30), 120)?);
+    assert!(!store.try_acquire_sync_lease("owner-b", now + chrono::Duration::seconds(30), 120)?);
+
+    // Renewal extends lease past the original deadline.
+    assert!(store.renew_sync_lease("owner-a", now + chrono::Duration::seconds(100))?);
+    assert!(!store.clear_stale_sync_lease(now + chrono::Duration::seconds(150), 120)?);
+
+    // Expired lease IS cleared.
+    assert!(store.clear_stale_sync_lease(now + chrono::Duration::seconds(300), 120)?);
+    assert!(store.try_acquire_sync_lease("owner-b", now + chrono::Duration::seconds(300), 120)?);
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}
+
+#[test]
+fn keyring_cache_does_not_permanently_cache_transient_errors() {
+    let cache = contactscraft_engine::KeyringCache::default();
+    let mut calls = 0usize;
+
+    let first = cache.get_secret("k-transient", || {
+        calls += 1;
+        Err("I/O timeout communicating with secret service".to_owned())
+    });
+    assert!(first.is_err());
+
+    let second = cache.get_secret("k-transient", || {
+        calls += 1;
+        Ok(Some("recovered-secret".to_owned()))
+    });
+    assert_eq!(second.ok().flatten().as_deref(), Some("recovered-secret"));
+    assert_eq!(calls, 2);
+
+    // Explicit permission denial IS cached until invalidated.
+    let mut deny_calls = 0usize;
+    assert!(
+        cache
+            .get_secret("k-denied", || {
+                deny_calls += 1;
+                Err("User canceled the operation".to_owned())
+            })
+            .is_err()
+    );
+    assert!(
+        cache
+            .get_secret("k-denied", || {
+                deny_calls += 1;
+                Ok(Some("should-not-run".to_owned()))
+            })
+            .is_err()
+    );
+    assert_eq!(deny_calls, 1);
+
+    cache.invalidate("k-denied");
+    assert_eq!(
+        cache
+            .get_secret("k-denied", || {
+                deny_calls += 1;
+                Ok(Some("after-invalidate".to_owned()))
+            })
+            .ok()
+            .flatten()
+            .as_deref(),
+        Some("after-invalidate")
+    );
+    assert_eq!(deny_calls, 2);
+}
+
+#[test]
+fn automation_roots_rejects_write_root_directory_itself() -> Result<(), Box<dyn std::error::Error>>
+{
+    let base = make_temp_dir("wave3_sandbox")?;
+    let read_dir = base.join("read");
+    let write_dir = base.join("write");
+    fs::create_dir_all(&read_dir)?;
+    fs::create_dir_all(&write_dir)?;
+    let roots = AutomationRoots::new(&read_dir, &write_dir)?;
+
+    assert!(roots.check_write_path(std::path::Path::new(".")).is_err());
+    assert!(roots.check_write_path(&write_dir).is_err());
+    assert!(
+        roots
+            .check_write_path(std::path::Path::new("export.vcf"))
+            .is_ok()
     );
 
     fs::remove_dir_all(&base)?;

@@ -26,7 +26,7 @@ fn parse_month_day(raw: &str) -> Option<(u32, u32, u32)> {
     if let Some(rest) = trimmed.strip_prefix("--") {
         let parts: Vec<&str> = if rest.contains('-') {
             rest.split('-').collect()
-        } else if rest.len() == 4 {
+        } else if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
             vec![&rest[..2], &rest[2..4]]
         } else {
             return None;
@@ -91,12 +91,14 @@ fn push_annual_event(
         return;
     };
     let name = contact_label(contact);
-    let base_uid = contact
+    let base_uid: String = contact
         .uid
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("contact");
+        .map(|s| s.chars().filter(|ch| !ch.is_control()).collect())
+        .filter(|s: &String| !s.is_empty())
+        .unwrap_or_else(|| "contact".to_owned());
     let date_str = format!("{y:04}{m:02}{d:02}");
     lines.push("BEGIN:VEVENT".to_owned());
     lines.push(format!("UID:{uid_prefix}-{base_uid}@contactscraft.local"));

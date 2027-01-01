@@ -63,13 +63,31 @@ fn resize_to_fit(img: &DynamicImage, max_dim: u32) -> DynamicImage {
     img.resize(max_dim, max_dim, FilterType::Triangle)
 }
 
+/// Maximum decoded image dimension accepted when normalizing untrusted remote photos.
+const MAX_PHOTO_DIMENSION: u32 = 8192;
+/// Maximum pixel allocation allowed when decoding untrusted remote photos (64 MiB).
+const MAX_PHOTO_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+
+fn decode_bounded_image(raw: &[u8]) -> Result<DynamicImage, SyncError> {
+    let mut reader = image::ImageReader::new(Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|e| SyncError::Io(format!("photo format detection failed: {e}")))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PHOTO_DIMENSION);
+    limits.max_image_height = Some(MAX_PHOTO_DIMENSION);
+    limits.max_alloc = Some(MAX_PHOTO_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| SyncError::Io(format!("photo decode failed: {e}")))
+}
+
 /// Resize and compress photo bytes to a JPEG strictly `<= 135 KB` for Apple iCloud CardDAV.
 pub fn prepare_icloud_photo_jpeg(raw: &[u8]) -> Result<Vec<u8>, SyncError> {
     if raw.is_empty() {
         return Err(SyncError::Io("photo payload is empty".to_owned()));
     }
-    let decoded = image::load_from_memory(raw)
-        .map_err(|e| SyncError::Io(format!("photo decode failed: {e}")))?;
+    let decoded = decode_bounded_image(raw)?;
 
     for max_dim in [512u32, 384, 256, 192, 128] {
         let resized = resize_to_fit(&decoded, max_dim);
@@ -91,8 +109,7 @@ pub fn prepare_m365_photo_jpeg(raw: &[u8]) -> Result<Vec<u8>, SyncError> {
     if raw.is_empty() {
         return Err(SyncError::Io("photo payload is empty".to_owned()));
     }
-    let decoded = image::load_from_memory(raw)
-        .map_err(|e| SyncError::Io(format!("photo decode failed: {e}")))?;
+    let decoded = decode_bounded_image(raw)?;
     let fitted = resize_to_fit(&decoded, M365_MAX_PHOTO_DIMENSION);
     let rgb = composite_onto_white_rgb(&fitted);
     encode_rgb_jpeg(&rgb, M365_JPEG_QUALITY)

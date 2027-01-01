@@ -1,8 +1,9 @@
 //! Nextcloud Login Flow v2 (RFC-free sovereign browser authorization) and app password revocation.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
+use tokio::time::Instant;
 
 use crate::types::SyncError;
 
@@ -15,11 +16,21 @@ pub struct NextcloudLoginInit {
 }
 
 /// Credentials returned once the user approves the session in the browser.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NextcloudLoginCredentials {
     pub server: String,
     pub login_name: String,
     pub app_password: String,
+}
+
+impl std::fmt::Debug for NextcloudLoginCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NextcloudLoginCredentials")
+            .field("server", &self.server)
+            .field("login_name", &self.login_name)
+            .field("app_password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,6 +103,8 @@ pub async fn start_nextcloud_login_flow(
             "Nextcloud login init response missing required fields".to_owned(),
         ));
     }
+    crate::carddav::validate_carddav_transport_url(&parsed.login)?;
+    crate::carddav::validate_carddav_transport_url(&parsed.poll.endpoint)?;
     Ok(NextcloudLoginInit {
         login_url: parsed.login,
         poll_endpoint: parsed.poll.endpoint,
@@ -107,14 +120,20 @@ pub async fn poll_nextcloud_login_flow(
     timeout: Duration,
     poll_interval: Duration,
 ) -> Result<NextcloudLoginCredentials, SyncError> {
+    crate::carddav::validate_carddav_transport_url(poll_endpoint)?;
     let deadline = Instant::now() + timeout;
+    let effective_interval = poll_interval.max(Duration::from_millis(100));
     loop {
-        let resp = client
-            .post(poll_endpoint)
-            .form(&[("token", poll_token)])
-            .send()
-            .await
-            .map_err(|e| SyncError::Http(format!("Nextcloud login poll failed: {e}")))?;
+        let resp = tokio::time::timeout_at(
+            deadline,
+            client
+                .post(poll_endpoint)
+                .form(&[("token", poll_token)])
+                .send(),
+        )
+        .await
+        .map_err(|_| SyncError::Auth("Nextcloud browser sign-in timed out".to_owned()))?
+        .map_err(|e| SyncError::Http(format!("Nextcloud login poll failed: {e}")))?;
         let status = resp.status();
         if status.is_success() {
             let parsed: RawLoginCreds = resp
@@ -145,7 +164,7 @@ pub async fn poll_nextcloud_login_flow(
             ));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        tokio::time::sleep(poll_interval.min(remaining)).await;
+        tokio::time::sleep(effective_interval.min(remaining)).await;
     }
 }
 

@@ -93,7 +93,7 @@ impl DomainMetadata {
 }
 
 /// Runtime configuration for optional BYOK search API enrichment queries.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct ByokSearchConfig {
     pub provider: ByokSearchProvider,
     pub api_key: Option<String>,
@@ -102,13 +102,77 @@ pub struct ByokSearchConfig {
     pub tinysearch_base_url: Option<String>,
 }
 
-/// Build an HTTP client configured with a short 5-second timeout for enrichment lookups.
+impl std::fmt::Debug for ByokSearchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ByokSearchConfig")
+            .field("provider", &self.provider)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("searxng_url", &self.searxng_url)
+            .field("brave_base_url", &self.brave_base_url)
+            .field("tinysearch_base_url", &self.tinysearch_base_url)
+            .finish()
+    }
+}
+
+fn is_disallowed_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+fn is_private_or_loopback_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Build an HTTP client configured with a short 5-second timeout and SSRF-safe redirects.
 pub fn build_enrichment_http_client() -> Result<reqwest::Client, SyncError> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many HTTP redirects");
+        }
+        let target_host = attempt.url().host_str().unwrap_or("");
+        let prev_is_loopback = attempt
+            .previous()
+            .last()
+            .and_then(|u| u.host_str())
+            .is_some_and(is_loopback_host);
+        if !prev_is_loopback
+            && (target_host.eq_ignore_ascii_case("localhost")
+                || target_host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(is_private_or_loopback_ip))
+        {
+            return attempt.error("refusing redirect to private or loopback address");
+        }
+        attempt.follow()
+    });
     reqwest::Client::builder()
         .timeout(Duration::from_secs(ENRICHMENT_TIMEOUT_SECS))
+        .redirect(policy)
         .user_agent(concat!("ContactsCraft/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| SyncError::Http(format!("failed building enrichment HTTP client: {e}")))
+}
+
+fn decode_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
 }
 
 /// Return the lowercase SHA-256 hex digest expected by Gravatar's JSON profile API.
@@ -178,6 +242,22 @@ pub async fn fetch_domain_metadata(
     client: &reqwest::Client,
     base_url: &str,
 ) -> Result<Option<DomainMetadata>, SyncError> {
+    let parsed_check =
+        Url::parse(base_url).map_err(|e| SyncError::Http(format!("invalid domain URL: {e}")))?;
+    if !matches!(parsed_check.scheme(), "http" | "https") {
+        return Err(SyncError::Http(
+            "unsupported domain metadata URL scheme".to_owned(),
+        ));
+    }
+    if parsed_check
+        .host_str()
+        .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+        .is_some_and(is_disallowed_metadata_ip)
+    {
+        return Err(SyncError::Http(
+            "refusing link-local metadata IP address".to_owned(),
+        ));
+    }
     let mut resp = client
         .get(base_url)
         .timeout(Duration::from_secs(ENRICHMENT_TIMEOUT_SECS))
@@ -216,20 +296,18 @@ pub async fn fetch_domain_metadata(
     let parsed_base = Url::parse(base_url).ok();
     let resolve_url = |raw: Option<String>| -> Option<String> {
         let candidate = raw?;
-        if let Some(base) = parsed_base.as_ref() {
-            base.join(&candidate)
-                .ok()
-                .map(|u| u.to_string())
-                .or(Some(candidate))
+        let joined = if let Some(base) = parsed_base.as_ref() {
+            base.join(&candidate).ok()
         } else {
-            Some(candidate)
-        }
+            Url::parse(&candidate).ok()
+        }?;
+        matches!(joined.scheme(), "http" | "https").then(|| joined.to_string())
     };
 
-    let og_title = extract_meta_content(&html, "og:title");
-    let raw_title = extract_title_tag(&html);
+    let og_title = extract_meta_content(&html, "og:title").map(|s| decode_html_entities(&s));
+    let raw_title = extract_title_tag(&html).map(|s| decode_html_entities(&s));
     let meta = DomainMetadata {
-        site_name: extract_meta_content(&html, "og:site_name"),
+        site_name: extract_meta_content(&html, "og:site_name").map(|s| decode_html_entities(&s)),
         title: og_title.or(raw_title),
         og_image: resolve_url(extract_meta_content(&html, "og:image")),
         favicon_url: resolve_url(extract_icon_href(&html)),
@@ -396,6 +474,7 @@ pub async fn fetch_byok_search_suggestions(
                 .as_deref()
                 .unwrap_or(BRAVE_SEARCH_API_BASE)
                 .trim_end_matches('/');
+            crate::carddav::validate_carddav_transport_url(base)?;
             let resp = client
                 .get(format!("{base}/res/v1/web/search"))
                 .query(&[("q", query.as_str()), ("count", "3")])
@@ -426,6 +505,7 @@ pub async fn fetch_byok_search_suggestions(
                 .as_deref()
                 .unwrap_or(TINYSEARCH_API_BASE)
                 .trim_end_matches('/');
+            crate::carddav::validate_carddav_transport_url(base)?;
             let resp = client
                 .get(format!("{base}/v1/search"))
                 .query(&[("q", query.as_str()), ("limit", "3")])

@@ -20,6 +20,7 @@ use crate::types::{
 
 /// Default Microsoft Graph v1.0 base URL.
 pub const GRAPH_API_BASE: &str = "https://graph.microsoft.com/v1.0";
+const M365_MAX_SYNC_PAGES: usize = 500;
 
 fn parse_graph_address(label: &str, obj: &Value) -> Option<AddressEntry> {
     let street = obj
@@ -347,9 +348,11 @@ fn apply_graph_addresses(body: &mut serde_json::Map<String, Value>, addresses: &
     }
 }
 
-/// Serialize a `CanonicalContact` and its unified group names into a sanitized Microsoft Graph contact JSON body.
-#[must_use]
-pub fn canonical_to_graph_payload(contact: &CanonicalContact, group_names: &[String]) -> Value {
+fn build_graph_payload(
+    contact: &CanonicalContact,
+    group_names: &[String],
+    is_patch: bool,
+) -> Value {
     let (mobile, business, home) = build_graph_phones(contact);
     let first = contact.first_name.trim();
     let last = contact.last_name.trim();
@@ -372,22 +375,35 @@ pub fn canonical_to_graph_payload(contact: &CanonicalContact, group_names: &[Str
         ("nickName", contact.nick_name.as_deref()),
         ("companyName", contact.company.as_deref()),
         ("jobTitle", contact.title.as_deref()),
-        ("personalNotes", contact.notes.as_deref()),
     ] {
         if let Some(s) = val.map(str::trim).filter(|s| !s.is_empty()) {
             body.insert(k.to_owned(), json!(s));
+        } else if is_patch {
+            body.insert(k.to_owned(), Value::Null);
         }
     }
-    if !email_addresses.is_empty() {
+    if let Some(notes) = contact
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("personalNotes".to_owned(), json!(notes));
+    } else if is_patch {
+        body.insert("personalNotes".to_owned(), json!(""));
+    }
+    if !email_addresses.is_empty() || is_patch {
         body.insert("emailAddresses".to_owned(), Value::Array(email_addresses));
     }
     body.insert("businessPhones".to_owned(), json!(business));
     body.insert("homePhones".to_owned(), json!(home));
-    if !categories.is_empty() {
+    if !categories.is_empty() || is_patch {
         body.insert("categories".to_owned(), json!(categories));
     }
     if let Some(m) = mobile {
         body.insert("mobilePhone".to_owned(), json!(m));
+    } else if is_patch {
+        body.insert("mobilePhone".to_owned(), Value::Null);
     }
     if let Some(bday) = contact.birthday.as_deref()
         && is_valid_graph_birthday(bday)
@@ -396,9 +412,22 @@ pub fn canonical_to_graph_payload(contact: &CanonicalContact, group_names: &[Str
             "birthday".to_owned(),
             json!(format!("{}T00:00:00Z", bday.trim())),
         );
+    } else if is_patch {
+        body.insert("birthday".to_owned(), Value::Null);
     }
     apply_graph_addresses(&mut body, &contact.addresses);
+    if is_patch {
+        for addr_key in ["homeAddress", "businessAddress", "otherAddress"] {
+            body.entry(addr_key.to_owned()).or_insert_with(|| json!({}));
+        }
+    }
     Value::Object(body)
+}
+
+/// Serialize a `CanonicalContact` and its unified group names into a sanitized Microsoft Graph contact JSON body.
+#[must_use]
+pub fn canonical_to_graph_payload(contact: &CanonicalContact, group_names: &[String]) -> Value {
+    build_graph_payload(contact, group_names, false)
 }
 
 /// Match an unlinked canonical contact against existing Graph contacts to avoid creating duplicates.
@@ -547,6 +576,32 @@ impl M365Connector {
         (!bytes.is_empty()).then(|| bytes.to_vec())
     }
 
+    async fn fetch_contact_snapshot(
+        &self,
+        token: &str,
+        encoded_id: &str,
+    ) -> (Option<String>, Option<RemoteContactRecord>) {
+        let url = format!("{}/me/contacts/{encoded_id}", self.api_base);
+        let Ok(resp) = self
+            .send_with_backoff(|| self.client.get(&url).bearer_auth(token))
+            .await
+        else {
+            return (None, None);
+        };
+        if !resp.status().is_success() {
+            return (None, None);
+        }
+        let Ok(body) = resp.json::<Value>().await else {
+            return (None, None);
+        };
+        let etag = body
+            .get("@odata.etag")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let rec = graph_json_to_record(&body);
+        (etag, rec)
+    }
+
     async fn fetch_contact_etag(&self, token: &str, encoded_id: &str) -> Option<String> {
         let url = format!("{}/me/contacts/{encoded_id}?$select=id", self.api_base);
         let resp = self
@@ -562,6 +617,40 @@ impl M365Connector {
             .map(str::to_owned)
     }
 
+    async fn search_remote_by_email(
+        &self,
+        token: &str,
+        contact: &CanonicalContact,
+    ) -> Option<RemoteContactRecord> {
+        let email = contact
+            .emails
+            .iter()
+            .map(|e| e.email.trim())
+            .find(|s| is_valid_graph_email(s))?;
+        let escaped = email.replace('\'', "''");
+        let filter = format!("emailAddresses/any(a:a/address eq '{escaped}')");
+        let url = format!("{}/me/contacts", self.api_base);
+        let resp = self
+            .client
+            .get(&url)
+            .bearer_auth(token)
+            .query(&[("$filter", filter.as_str()), ("$top", "5")])
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: Value = resp.json().await.ok()?;
+        let items: Vec<RemoteContactRecord> = body
+            .get("value")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(graph_json_to_record).collect())
+            .unwrap_or_default();
+        let matched = find_existing_m365_match(contact, &items)?;
+        items.into_iter().find(|r| r.remote_id == matched)
+    }
+
     /// Pull contacts via `/me/contacts/delta` (falling back to `/me/contacts?$top=100` if delta
     /// returns 404/405), tracking `@removed` deletions and `@odata.deltaLink`.
     pub async fn pull_contacts(
@@ -572,6 +661,22 @@ impl M365Connector {
     }
 
     /// Incremental variant of `pull_contacts` accepting a prior `@odata.deltaLink`.
+    fn validate_same_origin(base: &str, candidate: &str) -> Result<(), SyncError> {
+        let base_u = url::Url::parse(base)
+            .map_err(|e| SyncError::Auth(format!("invalid M365 API base URL: {e}")))?;
+        let cand_u = url::Url::parse(candidate)
+            .map_err(|e| SyncError::Auth(format!("invalid M365 pagination URL: {e}")))?;
+        let same = cand_u.scheme() == base_u.scheme()
+            && cand_u.host_str() == base_u.host_str()
+            && cand_u.port_or_known_default() == base_u.port_or_known_default();
+        if !same {
+            return Err(SyncError::Auth(
+                "refusing cross-origin M365 delta/nextLink URL".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn pull_contacts_with_token(
         &self,
         creds: &ProviderCredentials,
@@ -579,7 +684,10 @@ impl M365Connector {
     ) -> Result<PullResult, SyncError> {
         let token = Self::bearer(creds)?;
         let mut next_url = match sync_token.filter(|s| s.starts_with("http")) {
-            Some(delta) => Some(delta.to_owned()),
+            Some(delta) => {
+                Self::validate_same_origin(&self.api_base, delta)?;
+                Some(delta.to_owned())
+            }
             None => Some(format!("{}/me/contacts/delta", self.api_base)),
         };
         let mut tried_fallback = false;
@@ -589,8 +697,17 @@ impl M365Connector {
         let mut deleted_remote_ids = Vec::new();
         let mut records = Vec::new();
         let mut group_members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut seen_links: HashSet<String> = HashSet::new();
+        let mut page_count = 0usize;
 
         while let Some(url) = next_url {
+            if page_count >= M365_MAX_SYNC_PAGES {
+                crate::log::sync_log_warn(
+                    "M365 pull_contacts hit max page cap; stopping pagination",
+                );
+                break;
+            }
+            page_count += 1;
             let resp = self
                 .send_with_backoff(|| self.client.get(&url).bearer_auth(token))
                 .await?;
@@ -601,12 +718,15 @@ impl M365Connector {
                 records.clear();
                 deleted_remote_ids.clear();
                 group_members.clear();
+                seen_links.clear();
+                page_count = 0;
                 next_sync_token = None;
                 next_url = Some(format!("{}/me/contacts/delta", self.api_base));
                 continue;
             }
             if matches!(status, 404 | 405) && !tried_fallback && url.contains("/delta") {
                 tried_fallback = true;
+                seen_links.clear();
                 next_url = Some(format!("{}/me/contacts?$top=100", self.api_base));
                 continue;
             }
@@ -623,6 +743,8 @@ impl M365Connector {
                     records.clear();
                     deleted_remote_ids.clear();
                     group_members.clear();
+                    seen_links.clear();
+                    page_count = 0;
                     next_sync_token = None;
                     next_url = Some(format!("{}/me/contacts/delta", self.api_base));
                     continue;
@@ -660,10 +782,17 @@ impl M365Connector {
             if let Some(delta_link) = body.get("@odata.deltaLink").and_then(Value::as_str) {
                 next_sync_token = Some(delta_link.to_owned());
             }
-            next_url = body
-                .get("@odata.nextLink")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            next_url = match body.get("@odata.nextLink").and_then(Value::as_str) {
+                Some(link) => {
+                    Self::validate_same_origin(&self.api_base, link)?;
+                    if seen_links.insert(link.to_owned()) {
+                        Some(link.to_owned())
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
         }
 
         let groups = group_members
@@ -722,13 +851,20 @@ impl M365Connector {
         group_names: &[String],
     ) -> Result<PushResult, SyncError> {
         let token = Self::bearer(creds)?;
-        let payload = canonical_to_graph_payload(contact, group_names);
-        let target_id = existing_link
+        let create_payload = canonical_to_graph_payload(contact, group_names);
+        let patch_payload = build_graph_payload(contact, group_names, true);
+        let mut target_id = existing_link
             .map(|l| l.remote_id.clone())
             .filter(|id| !id.trim().is_empty())
             .or_else(|| find_existing_m365_match(contact, existing_remote));
+        if target_id.is_none() && existing_remote.is_empty() {
+            target_id = self
+                .search_remote_by_email(token, contact)
+                .await
+                .map(|r| r.remote_id);
+        }
 
-        let (remote_id, etag) = if let Some(id) = target_id {
+        let (remote_id, mut etag) = if let Some(id) = target_id {
             let encoded = encode_path_segment(&id);
             let url = format!("{}/me/contacts/{encoded}", self.api_base);
             let known_etag = existing_link
@@ -743,7 +879,11 @@ impl M365Connector {
                 });
             let resp = self
                 .send_with_backoff(|| {
-                    let mut req = self.client.patch(&url).bearer_auth(token).json(&payload);
+                    let mut req = self
+                        .client
+                        .patch(&url)
+                        .bearer_auth(token)
+                        .json(&patch_payload);
                     if let Some(et) = known_etag.as_deref() {
                         req = req.header("If-Match", et);
                     }
@@ -752,16 +892,31 @@ impl M365Connector {
                 .await?;
             let status = resp.status().as_u16();
             if status == 404 {
-                self.create_contact(token, &payload).await?
+                self.create_contact(token, &create_payload).await?
             } else if matches!(status, 409 | 412) {
-                if let Some(fresh_etag) = self.fetch_contact_etag(token, &encoded).await {
+                let (fresh_etag, snap) = self.fetch_contact_snapshot(token, &encoded).await;
+                if let Some(ref remote_rec) = snap
+                    && crate::hub::remote_matches_baseline(existing_link, remote_rec) == Some(false)
+                {
+                    return Ok(PushResult {
+                        remote_id: id,
+                        etag: fresh_etag.or(known_etag),
+                        raw_vcard: None,
+                        conflict: true,
+                        synced_avatar_hash: None,
+                        skipped: false,
+                        skip_reason: None,
+                        metadata: BTreeMap::new(),
+                    });
+                }
+                if let Some(fresh_etag) = fresh_etag {
                     let retry_resp = self
                         .send_with_backoff(|| {
                             self.client
                                 .patch(&url)
                                 .bearer_auth(token)
                                 .header("If-Match", &fresh_etag)
-                                .json(&payload)
+                                .json(&patch_payload)
                         })
                         .await?;
                     if !retry_resp.status().is_success() {
@@ -789,7 +944,7 @@ impl M365Connector {
                 (id, next_etag)
             }
         } else {
-            self.create_contact(token, &payload).await?
+            self.create_contact(token, &create_payload).await?
         };
 
         let mut synced_avatar_hash = existing_link.and_then(|l| l.last_synced_avatar_hash.clone());
@@ -799,11 +954,14 @@ impl M365Connector {
             && contact.avatar_hash.as_deref() != pushed_photo_hash.as_deref();
         if should_upload_photo
             && let Some(raw_photo) = contact.avatar_bytes.as_deref()
-            && let Ok(jpeg) = prepare_m365_photo_jpeg(raw_photo)
+            && let Ok(Ok(jpeg)) = {
+                let owned = raw_photo.to_vec();
+                tokio::task::spawn_blocking(move || prepare_m365_photo_jpeg(&owned)).await
+            }
         {
             let encoded = encode_path_segment(&remote_id);
             let photo_url = format!("{}/me/contacts/{encoded}/photo/$value", self.api_base);
-            if let Ok(resp) = self
+            match self
                 .send_with_backoff(|| {
                     self.client
                         .put(&photo_url)
@@ -812,9 +970,24 @@ impl M365Connector {
                         .body(jpeg.clone())
                 })
                 .await
-                && resp.status().is_success()
             {
-                synced_avatar_hash = contact.avatar_hash.clone();
+                Ok(resp) if resp.status().is_success() => {
+                    synced_avatar_hash = contact.avatar_hash.clone();
+                    if let Some(fresh_etag) = self.fetch_contact_etag(token, &encoded).await {
+                        etag = Some(fresh_etag);
+                    }
+                }
+                Ok(resp) => {
+                    crate::log::sync_log_warn(&format!(
+                        "M365 photo upload failed for {remote_id} with HTTP {}",
+                        resp.status().as_u16()
+                    ));
+                }
+                Err(err) => {
+                    crate::log::sync_log_warn(&format!(
+                        "M365 photo upload error for {remote_id}: {err}"
+                    ));
+                }
             }
         }
 

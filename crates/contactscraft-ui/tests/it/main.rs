@@ -1160,3 +1160,73 @@ fn updater_state_transitions_about_modal_and_prefs_roundtrip()
     render_at_size(&ctx, &mut restored, 1240.0, 780.0);
     Ok(())
 }
+
+#[test]
+fn first_run_wizard_preserves_pull_only_and_provider_when_opening_add_account()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = Context::default();
+    let mut app = ContactsCraftApp::new(Engine::new());
+    app.open_modal(ActiveModal::FirstRunWizard);
+    app.ui_state_mut().wizard_step = 0;
+
+    let mut target_center = None;
+    for _ in 0..2 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.render(ui);
+        });
+        output.textures_delta.clear();
+        if target_center.is_none() {
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.job.text.contains("Connect Apple iCloud")
+                {
+                    target_center = Some(shape.shape.visual_bounding_rect().center());
+                    break;
+                }
+            }
+        }
+    }
+
+    let pos = target_center.ok_or("expected 'Connect Apple iCloud' button in FirstRunWizard")?;
+    let press = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+        events: vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..RawInput::default()
+    };
+    let mut out1 = ctx.run_ui(press, |ui| app.render(ui));
+    out1.textures_delta.clear();
+
+    let release = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+        events: vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..RawInput::default()
+    };
+    let mut out2 = ctx.run_ui(release, |ui| app.render(ui));
+    out2.textures_delta.clear();
+
+    assert_eq!(app.ui_state().active_modal, ActiveModal::AddAccount);
+    assert_eq!(app.ui_state().account_draft.provider, ProviderKind::ICloud);
+    assert_eq!(
+        app.ui_state().account_draft.sync_direction,
+        SyncDirection::PullOnly
+    );
+    assert_eq!(app.ui_state().account_draft.step, 1);
+    Ok(())
+}

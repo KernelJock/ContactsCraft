@@ -642,3 +642,56 @@ fn golden_vcard_v4_extended_and_sync_collection() -> Result<(), Box<dyn std::err
     );
     Ok(())
 }
+
+#[test]
+fn ics_rejects_multibyte_month_day_without_panicking() {
+    use contactscraft_vcard::{ParsedContact, write_birthdays_anniversaries_ics};
+
+    let contacts = vec![
+        ParsedContact {
+            first_name: "Emoji".to_owned(),
+            birthday: Some("--😀".to_owned()),
+            anniversary: Some("--a€".to_owned()),
+            ..ParsedContact::default()
+        },
+        ParsedContact {
+            first_name: "Han".to_owned(),
+            birthday: Some("--漢a".to_owned()),
+            ..ParsedContact::default()
+        },
+    ];
+    let ics = write_birthdays_anniversaries_ics(&contacts);
+    assert!(!ics.contains("BEGIN:VEVENT"));
+}
+
+#[test]
+fn ics_strips_crlf_from_uid_and_csv_neutralizes_spreadsheet_formulas() {
+    use contactscraft_vcard::{
+        ParsedContact, ParsedPhone, write_birthdays_anniversaries_ics, write_contacts_csv,
+    };
+
+    let evil_ics = write_birthdays_anniversaries_ics(&[ParsedContact {
+        uid: Some("abc\r\nSUMMARY:Injected".to_owned()),
+        first_name: "Safe".to_owned(),
+        birthday: Some("1990-05-10".to_owned()),
+        ..ParsedContact::default()
+    }]);
+    assert!(!evil_ics.contains("\r\nSUMMARY:Injected"));
+
+    let csv = write_contacts_csv(&[ParsedContact {
+        first_name: "=cmd|' /C calc'!A0".to_owned(),
+        last_name: "+evil".to_owned(),
+        company: Some("@SUM(1,1)".to_owned()),
+        phones: vec![ParsedPhone {
+            label: "Mobile".to_owned(),
+            number: "+14155550100".to_owned(),
+            country_code: None,
+        }],
+        ..ParsedContact::default()
+    }]);
+    assert!(csv.contains("'=cmd|' /C calc'!A0"));
+    assert!(csv.contains("'+evil"));
+    assert!(csv.contains("'@SUM(1,1)"));
+    // Phone numbers may legitimately keep leading '+' E.164 prefix.
+    assert!(csv.contains("+14155550100"));
+}

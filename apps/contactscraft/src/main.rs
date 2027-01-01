@@ -214,7 +214,8 @@ impl DesktopShell {
                         .set_file_name(format!("contactscraft-diagnostics-{stamp}.txt"))
                         .save_file()
                     {
-                        let tail = logging::read_recent_log_tail(200);
+                        let tail =
+                            contactscraft_core::redact_secrets(&logging::read_recent_log_tail(200));
                         let payload = if tail.is_empty() {
                             text
                         } else {
@@ -532,7 +533,7 @@ fn main() -> ExitCode {
             .copied()
             .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
             .unwrap_or("non-string panic payload");
-        logging::log_error(&format!("PANIC at {loc}: {msg}"));
+        logging::log_panic_safe(&format!("PANIC at {loc}: {msg}"));
         default_hook(info);
     }));
     let google_oauth_configured = contactscraft_ui::AccountDraft::env_oauth_client_id(
@@ -617,7 +618,7 @@ fn main() -> ExitCode {
             if app.ui_state().auto_check_updates {
                 bg_sync.check_for_updates();
             }
-            let tray = DesktopTray::try_new();
+            let tray = DesktopTray::try_new(cc.egui_ctx.clone());
             app.set_runtime_info(RuntimeInfo {
                 tray_active: tray.is_some(),
                 data_dir: data_dir.display().to_string(),

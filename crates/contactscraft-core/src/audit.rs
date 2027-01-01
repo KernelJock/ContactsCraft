@@ -40,11 +40,11 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
     PATTERNS.get_or_init(|| {
         let specs: &[(&str, &str)] = &[
             (
-                r"(?i)(authorization\s*[:=]\s*['\x22]?)(bearer|basic|digest|token)\s+[^\s,'\x22};]+",
+                r#"(?i)(authorization\s*[:=]\s*['"]?)(bearer|basic|digest|token)\s+[^\s,'"};]+"#,
                 "${1}${2} [REDACTED]",
             ),
             (
-                r"(?i)(authorization\s*[:=]\s*['\x22]?)[^\s,'\x22};]+",
+                r#"(?i)(authorization\s*[:=]\s*['"]?)[^\s,'"};]+"#,
                 "${1}[REDACTED]",
             ),
             (
@@ -53,7 +53,7 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
             ),
             (r"(https?://)([^:@/\s]+):([^@/\s]+)@", "${1}[REDACTED]:[REDACTED]@"),
             (
-                r"(?i)(['\x22]?(?:app_password|password|passwd|client_secret|access_token|refresh_token|id_token|oauth_token|token|secret|api_key|authorization)['\x22]?\s*[:=]\s*['\x22]?)([^'\x22\s,&}]+)",
+                r#"(?i)(['"]?(?:app_password|password|passwd|pwd|client_secret|access_token|refresh_token|id_token|oauth_token|token|secret|api[\s_-]?key|apikey|cookie|credential|authorization)['"]?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^'"\s,&}]+)"#,
                 "${1}[REDACTED]",
             ),
             (
@@ -62,7 +62,7 @@ fn secret_patterns() -> &'static [(Regex, &'static str)] {
             ),
             (r"\bya29\.[A-Za-z0-9._-]{12,}\b", "[REDACTED_TOKEN]"),
             (
-                r"\b[a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4}\b",
+                r"(?i)\b[a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4}\b",
                 "[REDACTED_PASSWORD]",
             ),
         ];
@@ -222,7 +222,16 @@ pub fn compute_contact_field_changes(
     let fmt_custom = |c: &CanonicalContact| {
         c.custom_fields
             .iter()
-            .map(|f| format!("{}: {}", f.label.trim(), f.value.trim()))
+            .map(|f| {
+                let label = f.label.trim();
+                let low = label.to_ascii_lowercase();
+                let is_secret = SECRET_FIELD_TOKENS.iter().any(|tok| low.contains(tok));
+                if is_secret {
+                    format!("{label}: [REDACTED]")
+                } else {
+                    format!("{label}: {}", f.value.trim())
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };

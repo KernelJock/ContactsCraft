@@ -89,6 +89,13 @@ impl AutomationRoots {
                     root: self.write_root.clone(),
                 });
             }
+            if canon == self.write_root || meta.is_dir() {
+                return Err(EngineError::InvalidPath {
+                    path: path.to_path_buf(),
+                    reason: "write target must be a file path inside write root, not a directory"
+                        .to_owned(),
+                });
+            }
             return Ok(canon);
         }
 

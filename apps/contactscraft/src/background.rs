@@ -1,9 +1,12 @@
 //! Scheduled quiet background sync worker running on an isolated Tokio thread.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use contactscraft_core::{
@@ -152,7 +155,8 @@ impl BackgroundSyncHandle {
         let worker = thread::Builder::new()
             .name("contactscraft-bg-sync".to_owned())
             .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
                     .enable_all()
                     .build()
                 else {
@@ -166,41 +170,71 @@ impl BackgroundSyncHandle {
                     return;
                 };
 
-                let mut last_auto_sync: Option<DateTime<Utc>> = None;
+                let sync_in_flight = Arc::new(AtomicBool::new(false));
+                let oauth_in_flight: Arc<Mutex<HashSet<String>>> =
+                    Arc::new(Mutex::new(HashSet::new()));
+                let last_auto_sync: Arc<Mutex<Option<DateTime<Utc>>>> = Arc::new(Mutex::new(None));
+                let mut next_auto_check = Instant::now() + Duration::from_secs(60);
+
                 loop {
-                    match cmd_rx.recv_timeout(Duration::from_secs(60)) {
+                    let wait = next_auto_check.saturating_duration_since(Instant::now());
+                    match cmd_rx.recv_timeout(wait) {
                         Ok(BackgroundSyncCommand::Shutdown)
                         | Err(mpsc::RecvTimeoutError::Disconnected) => {
                             break;
                         }
                         Ok(BackgroundSyncCommand::SyncNow { provider, force }) => {
-                            let ctx = SyncJobCtx {
-                                rt: &rt,
-                                db_path: &db_path,
-                                backup_dir: &backup_dir,
-                                creds_path: &creds_path,
-                                use_keychain,
-                                evt_tx: &evt_tx,
-                                egui_ctx: &egui_ctx,
-                            };
-                            run_sync_once(&ctx, provider, force);
-                            last_auto_sync = Some(Utc::now());
+                            if sync_in_flight
+                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                                .is_err()
+                            {
+                                continue;
+                            }
+                            let is_full_sync = provider.is_none();
+                            let flag = Arc::clone(&sync_in_flight);
+                            let last_sync = Arc::clone(&last_auto_sync);
+                            let db_p = db_path.clone();
+                            let bk_p = backup_dir.clone();
+                            let cr_p = creds_path.clone();
+                            let tx = evt_tx.clone();
+                            let ui = egui_ctx.clone();
+                            let rt_handle = rt.handle().clone();
+                            rt.spawn_blocking(move || {
+                                let _guard = AtomicBoolResetGuard(flag);
+                                let ctx = SyncJobCtx {
+                                    rt: &rt_handle,
+                                    db_path: &db_p,
+                                    backup_dir: &bk_p,
+                                    creds_path: &cr_p,
+                                    use_keychain,
+                                    evt_tx: &tx,
+                                    egui_ctx: &ui,
+                                };
+                                let ok = run_sync_once(&ctx, provider, force);
+                                if ok && is_full_sync {
+                                    *last_sync
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                        Some(Utc::now());
+                                }
+                            });
                         }
                         Ok(BackgroundSyncCommand::CheckForUpdates) => {
-                            let res = build_updater_http_client()
-                                .and_then(|c| {
-                                    rt.block_on(fetch_latest_release_info(
+                            let tx = evt_tx.clone();
+                            let ui = egui_ctx.clone();
+                            rt.spawn(async move {
+                                let res = match build_updater_http_client() {
+                                    Ok(c) => fetch_latest_release_info(
                                         &c,
                                         GITHUB_API_BASE,
                                         "TheronSmash/ContactsCraft",
-                                    ))
-                                })
-                                .map_err(|e| e.to_string());
-                            emit_event(
-                                &evt_tx,
-                                &egui_ctx,
-                                BackgroundSyncEvent::UpdateCheckFinished(res),
-                            );
+                                    )
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                    Err(e) => Err(e.to_string()),
+                                };
+                                emit_event(&tx, &ui, BackgroundSyncEvent::UpdateCheckFinished(res));
+                            });
                         }
                         Ok(BackgroundSyncCommand::DownloadUpdate {
                             latest,
@@ -209,66 +243,119 @@ impl BackgroundSyncHandle {
                             checksums_url,
                             dest_dir,
                         }) => {
-                            let res = (|| -> Result<DownloadedUpdate, String> {
-                                let client =
-                                    build_updater_http_client().map_err(|e| e.to_string())?;
-                                let expected_sha = match checksums_url.as_deref() {
-                                    Some(url) => rt
-                                        .block_on(fetch_expected_sha256(&client, url, &asset_name))
-                                        .ok()
-                                        .flatten(),
-                                    None => None,
-                                };
-                                let asset = ReleaseAsset {
-                                    name: asset_name,
-                                    download_url: asset_url,
-                                    size_bytes: 0,
-                                };
-                                rt.block_on(download_and_verify_release_asset(
-                                    &client,
-                                    &asset,
-                                    &dest_dir,
-                                    expected_sha.as_deref(),
-                                ))
-                                .map_err(|e| e.to_string())
-                            })();
-                            emit_event(
-                                &evt_tx,
-                                &egui_ctx,
-                                BackgroundSyncEvent::UpdateDownloaded {
-                                    latest,
-                                    result: res,
-                                },
-                            );
+                            let tx = evt_tx.clone();
+                            let ui = egui_ctx.clone();
+                            rt.spawn(async move {
+                                let res = async {
+                                    let client =
+                                        build_updater_http_client().map_err(|e| e.to_string())?;
+                                    let expected_sha = match checksums_url.as_deref() {
+                                        Some(url) => {
+                                            fetch_expected_sha256(&client, url, &asset_name)
+                                                .await
+                                                .ok()
+                                                .flatten()
+                                        }
+                                        None => None,
+                                    };
+                                    let asset = ReleaseAsset {
+                                        name: asset_name,
+                                        download_url: asset_url,
+                                        size_bytes: 0,
+                                    };
+                                    download_and_verify_release_asset(
+                                        &client,
+                                        &asset,
+                                        &dest_dir,
+                                        expected_sha.as_deref(),
+                                    )
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                }
+                                .await;
+                                emit_event(
+                                    &tx,
+                                    &ui,
+                                    BackgroundSyncEvent::UpdateDownloaded {
+                                        latest,
+                                        result: res,
+                                    },
+                                );
+                            });
                         }
                         Ok(BackgroundSyncCommand::EnrichContact {
                             contact_id,
                             search_provider,
                             searxng_url,
                         }) => {
-                            let ctx = SyncJobCtx {
-                                rt: &rt,
-                                db_path: &db_path,
-                                backup_dir: &backup_dir,
-                                creds_path: &creds_path,
-                                use_keychain,
-                                evt_tx: &evt_tx,
-                                egui_ctx: &egui_ctx,
-                            };
-                            run_enrich_contact_once(&ctx, contact_id, search_provider, searxng_url);
+                            let db_p = db_path.clone();
+                            let bk_p = backup_dir.clone();
+                            let cr_p = creds_path.clone();
+                            let tx = evt_tx.clone();
+                            let ui = egui_ctx.clone();
+                            let rt_handle = rt.handle().clone();
+                            rt.spawn_blocking(move || {
+                                let ctx = SyncJobCtx {
+                                    rt: &rt_handle,
+                                    db_path: &db_p,
+                                    backup_dir: &bk_p,
+                                    creds_path: &cr_p,
+                                    use_keychain,
+                                    evt_tx: &tx,
+                                    egui_ctx: &ui,
+                                };
+                                run_enrich_contact_once(
+                                    &ctx,
+                                    contact_id,
+                                    search_provider,
+                                    searxng_url,
+                                );
+                            });
                         }
                         Ok(BackgroundSyncCommand::ProbeLocalLlm) => {
-                            let label = build_local_llm_http_client()
-                                .ok()
-                                .and_then(|c| rt.block_on(detect_local_llm(&c)))
-                                .map(|r| r.display_label());
-                            emit_event(
-                                &evt_tx,
-                                &egui_ctx,
-                                BackgroundSyncEvent::LocalLlmDetected(label),
-                            );
+                            let tx = evt_tx.clone();
+                            let ui = egui_ctx.clone();
+                            rt.spawn(async move {
+                                let label = match build_local_llm_http_client() {
+                                    Ok(c) => detect_local_llm(&c).await.map(|r| r.display_label()),
+                                    Err(_) => None,
+                                };
+                                emit_event(&tx, &ui, BackgroundSyncEvent::LocalLlmDetected(label));
+                            });
                         }
                         Ok(BackgroundSyncCommand::StartNextcloudLogin {
+                            account_id,
+                            server_url,
+                        }) => {
+                            let acquired = oauth_in_flight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(account_id.clone());
+                            if !acquired {
+                                continue;
+                            }
+                            let inflight = Arc::clone(&oauth_in_flight);
+                            let nc_db_path = db_path.clone();
+                            let nc_backup_dir = backup_dir.clone();
+                            let nc_creds_path = creds_path.clone();
+                            let nc_evt_tx = evt_tx.clone();
+                            let nc_egui_ctx = egui_ctx.clone();
+                            let rt_handle = rt.handle().clone();
+                            rt.spawn_blocking(move || {
+                                let _guard = OAuthInFlightGuard(inflight, account_id.clone());
+                                let job = OAuthJobCtx {
+                                    rt: &rt_handle,
+                                    db_path: &nc_db_path,
+                                    backup_dir: &nc_backup_dir,
+                                    creds_path: &nc_creds_path,
+                                    use_keychain,
+                                    evt_tx: &nc_evt_tx,
+                                    egui_ctx: &nc_egui_ctx,
+                                };
+                                run_nextcloud_login_once(&job, account_id, server_url);
+                            });
+                        }
+                        Ok(BackgroundSyncCommand::RevokeNextcloudAndRemove {
                             account_id,
                             server_url,
                         }) => {
@@ -277,102 +364,99 @@ impl BackgroundSyncHandle {
                             let nc_creds_path = creds_path.clone();
                             let nc_evt_tx = evt_tx.clone();
                             let nc_egui_ctx = egui_ctx.clone();
-                            let _ = thread::Builder::new()
-                                .name("contactscraft-nextcloud-login".to_owned())
-                                .spawn(move || {
-                                    let Ok(nc_rt) = tokio::runtime::Builder::new_current_thread()
-                                        .enable_all()
-                                        .build()
-                                    else {
-                                        emit_event(
-                                            &nc_evt_tx,
-                                            &nc_egui_ctx,
-                                            BackgroundSyncEvent::OAuthFailed(
-                                                "failed starting Nextcloud login runtime"
-                                                    .to_owned(),
-                                            ),
-                                        );
-                                        return;
-                                    };
-                                    let job = OAuthJobCtx {
-                                        rt: &nc_rt,
-                                        db_path: &nc_db_path,
-                                        backup_dir: &nc_backup_dir,
-                                        creds_path: &nc_creds_path,
-                                        use_keychain,
-                                        evt_tx: &nc_evt_tx,
-                                        egui_ctx: &nc_egui_ctx,
-                                    };
-                                    run_nextcloud_login_once(&job, account_id, server_url);
-                                });
-                        }
-                        Ok(BackgroundSyncCommand::RevokeNextcloudAndRemove {
-                            account_id,
-                            server_url,
-                        }) => {
-                            let job = OAuthJobCtx {
-                                rt: &rt,
-                                db_path: &db_path,
-                                backup_dir: &backup_dir,
-                                creds_path: &creds_path,
-                                use_keychain,
-                                evt_tx: &evt_tx,
-                                egui_ctx: &egui_ctx,
-                            };
-                            run_nextcloud_revoke_and_remove(&job, account_id, server_url);
+                            let rt_handle = rt.handle().clone();
+                            rt.spawn_blocking(move || {
+                                let job = OAuthJobCtx {
+                                    rt: &rt_handle,
+                                    db_path: &nc_db_path,
+                                    backup_dir: &nc_backup_dir,
+                                    creds_path: &nc_creds_path,
+                                    use_keychain,
+                                    evt_tx: &nc_evt_tx,
+                                    egui_ctx: &nc_egui_ctx,
+                                };
+                                run_nextcloud_revoke_and_remove(&job, account_id, server_url);
+                            });
                         }
                         Ok(BackgroundSyncCommand::StartOAuth(params)) => {
+                            let acquired = oauth_in_flight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(params.account_id.clone());
+                            if !acquired {
+                                continue;
+                            }
+                            let inflight = Arc::clone(&oauth_in_flight);
                             let oauth_db_path = db_path.clone();
                             let oauth_backup_dir = backup_dir.clone();
                             let oauth_creds_path = creds_path.clone();
                             let oauth_evt_tx = evt_tx.clone();
                             let oauth_egui_ctx = egui_ctx.clone();
-                            let _ = thread::Builder::new()
-                                .name("contactscraft-oauth".to_owned())
-                                .spawn(move || {
-                                    let Ok(oauth_rt) =
-                                        tokio::runtime::Builder::new_current_thread()
-                                            .enable_all()
-                                            .build()
-                                    else {
-                                        emit_event(
-                                            &oauth_evt_tx,
-                                            &oauth_egui_ctx,
-                                            BackgroundSyncEvent::OAuthFailed(
-                                                "failed starting OAuth runtime".to_owned(),
-                                            ),
-                                        );
-                                        return;
-                                    };
-                                    let job = OAuthJobCtx {
-                                        rt: &oauth_rt,
-                                        db_path: &oauth_db_path,
-                                        backup_dir: &oauth_backup_dir,
-                                        creds_path: &oauth_creds_path,
-                                        use_keychain,
-                                        evt_tx: &oauth_evt_tx,
-                                        egui_ctx: &oauth_egui_ctx,
-                                    };
-                                    run_oauth_once(&job, params);
-                                });
+                            let rt_handle = rt.handle().clone();
+                            rt.spawn_blocking(move || {
+                                let _guard =
+                                    OAuthInFlightGuard(inflight, params.account_id.clone());
+                                let job = OAuthJobCtx {
+                                    rt: &rt_handle,
+                                    db_path: &oauth_db_path,
+                                    backup_dir: &oauth_backup_dir,
+                                    creds_path: &oauth_creds_path,
+                                    use_keychain,
+                                    evt_tx: &oauth_evt_tx,
+                                    egui_ctx: &oauth_egui_ctx,
+                                };
+                                run_oauth_once(&job, params);
+                            });
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if is_auto_sync_due(&db_path, &backup_dir, last_auto_sync) {
-                                let ctx = SyncJobCtx {
-                                    rt: &rt,
-                                    db_path: &db_path,
-                                    backup_dir: &backup_dir,
-                                    creds_path: &creds_path,
-                                    use_keychain,
-                                    evt_tx: &evt_tx,
-                                    egui_ctx: &egui_ctx,
-                                };
-                                run_sync_once(&ctx, None, false);
-                                last_auto_sync = Some(Utc::now());
+                            next_auto_check = Instant::now() + Duration::from_secs(60);
+                            if sync_in_flight.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            let prev_auto = *last_auto_sync
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if is_auto_sync_due(&db_path, &backup_dir, prev_auto)
+                                && sync_in_flight
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    )
+                                    .is_ok()
+                            {
+                                let flag = Arc::clone(&sync_in_flight);
+                                let last_sync = Arc::clone(&last_auto_sync);
+                                let db_p = db_path.clone();
+                                let bk_p = backup_dir.clone();
+                                let cr_p = creds_path.clone();
+                                let tx = evt_tx.clone();
+                                let ui = egui_ctx.clone();
+                                let rt_handle = rt.handle().clone();
+                                rt.spawn_blocking(move || {
+                                    let _guard = AtomicBoolResetGuard(flag);
+                                    let ctx = SyncJobCtx {
+                                        rt: &rt_handle,
+                                        db_path: &db_p,
+                                        backup_dir: &bk_p,
+                                        creds_path: &cr_p,
+                                        use_keychain,
+                                        evt_tx: &tx,
+                                        egui_ctx: &ui,
+                                    };
+                                    if run_sync_once(&ctx, None, false) {
+                                        *last_sync
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                            Some(Utc::now());
+                                    }
+                                });
                             }
                         }
                     }
                 }
+                rt.shutdown_timeout(Duration::from_secs(2));
             })
             .ok();
 
@@ -467,9 +551,31 @@ impl BackgroundSyncHandle {
     }
 }
 
+struct AtomicBoolResetGuard(Arc<AtomicBool>);
+
+impl Drop for AtomicBoolResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct OAuthInFlightGuard(Arc<Mutex<HashSet<String>>>, String);
+
+impl Drop for OAuthInFlightGuard {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.1);
+    }
+}
+
 impl Drop for BackgroundSyncHandle {
     fn drop(&mut self) {
         let _ = self.tx.send(BackgroundSyncCommand::Shutdown);
+        if let Some(handle) = self._worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -504,7 +610,7 @@ fn is_auto_sync_due(
 }
 
 struct OAuthJobCtx<'a> {
-    rt: &'a tokio::runtime::Runtime,
+    rt: &'a tokio::runtime::Handle,
     db_path: &'a Path,
     backup_dir: &'a Path,
     creds_path: &'a Path,
@@ -588,7 +694,9 @@ async fn execute_nextcloud_login(
         acc.enabled = true;
         acc.server_url = Some(nc_creds.server.clone());
         acc.account_email = Some(nc_creds.login_name.clone());
-        let _ = engine.dispatch(Command::UpdateAccount { account: acc });
+        engine
+            .dispatch(Command::UpdateAccount { account: acc })
+            .map_err(|e| format!("failed saving updated Nextcloud account: {e}"))?;
     }
     Ok(format!("Connected Nextcloud ({})", nc_creds.login_name))
 }
@@ -611,13 +719,32 @@ fn run_nextcloud_revoke_and_remove(job: &OAuthJobCtx<'_>, account_id: String, se
             "Nextcloud app password revocation failed (continuing local removal): {err}"
         ));
     }
-    if let Ok(mut engine) = Engine::open(
+    match Engine::open(
         job.db_path,
         job.backup_dir.to_path_buf(),
         None,
         Box::new(open_desktop_creds(job.creds_path, job.use_keychain)),
     ) {
-        let _ = engine.dispatch(Command::RemoveAccount { id: account_id });
+        Ok(mut engine) => {
+            if let Err(err) = engine.dispatch(Command::RemoveAccount { id: account_id }) {
+                crate::logging::log_error(&format!("Failed removing Nextcloud account: {err}"));
+                emit_event(
+                    job.evt_tx,
+                    job.egui_ctx,
+                    BackgroundSyncEvent::Error(format!("Failed removing Nextcloud source: {err}")),
+                );
+                return;
+            }
+        }
+        Err(err) => {
+            crate::logging::log_error(&format!("Failed opening store to remove Nextcloud: {err}"));
+            emit_event(
+                job.evt_tx,
+                job.egui_ctx,
+                BackgroundSyncEvent::Error(format!("Failed removing Nextcloud source: {err}")),
+            );
+            return;
+        }
     }
     emit_event(
         job.evt_tx,
@@ -771,7 +898,9 @@ async fn execute_oauth_flow(
                 }
             }
         }
-        let _ = engine.dispatch(Command::UpdateAccount { account: acc });
+        engine
+            .dispatch(Command::UpdateAccount { account: acc })
+            .map_err(|e| format!("failed saving updated OAuth account: {e}"))?;
     }
 
     Ok(match fetched_email {
@@ -781,7 +910,7 @@ async fn execute_oauth_flow(
 }
 
 struct SyncJobCtx<'a> {
-    rt: &'a tokio::runtime::Runtime,
+    rt: &'a tokio::runtime::Handle,
     db_path: &'a Path,
     backup_dir: &'a Path,
     creds_path: &'a Path,
@@ -790,7 +919,7 @@ struct SyncJobCtx<'a> {
     egui_ctx: &'a eframe::egui::Context,
 }
 
-fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
+fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) -> bool {
     crate::logging::log_info(&format!(
         "Background sync started (provider={}, force={force})",
         provider.as_deref().unwrap_or("all")
@@ -814,7 +943,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
                 ctx.egui_ctx,
                 BackgroundSyncEvent::Error(err.to_string()),
             );
-            return;
+            return false;
         }
     };
     let provider_for_event = provider.clone();
@@ -824,8 +953,10 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
     }));
     match res {
         Ok(CommandOutput::SyncResult(report)) => {
+            let mut had_error = false;
             for (acc_id, acc_report) in &report.accounts {
                 if let Some(err) = acc_report.error.as_deref() {
+                    had_error = true;
                     crate::logging::log_error(&format!("Account {acc_id} sync error: {err}"));
                 } else {
                     crate::logging::log_info(&format!(
@@ -848,6 +979,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
                 ctx.egui_ctx,
                 BackgroundSyncEvent::Completed(msg),
             );
+            !had_error
         }
         Ok(_) => {
             crate::logging::log_info("Sync finished");
@@ -856,6 +988,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
                 ctx.egui_ctx,
                 BackgroundSyncEvent::Completed("Sync finished".to_owned()),
             );
+            true
         }
         Err(contactscraft_engine::EngineError::Sync(
             contactscraft_sync::SyncError::MassDeletionBlocked { planned, threshold },
@@ -875,6 +1008,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
                     provider: provider_for_event,
                 },
             );
+            false
         }
         Err(err) => {
             crate::logging::log_error(&format!("Background sync failed: {err}"));
@@ -883,6 +1017,7 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
                 ctx.egui_ctx,
                 BackgroundSyncEvent::Error(err.to_string()),
             );
+            false
         }
     }
 }

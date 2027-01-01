@@ -25,6 +25,9 @@ struct Cli {
     /// Directory for partitioned `.vcf` backup snapshots.
     #[arg(long = "backup-dir", global = true)]
     backup_dir: Option<PathBuf>,
+    /// Store credentials in the owner-only `credentials.json` file instead of the OS Keychain.
+    #[arg(long = "no-keychain", global = true)]
+    no_keychain: bool,
     #[command(subcommand)]
     command: Subcommands,
 }
@@ -218,6 +221,7 @@ fn open_engine(
     db: Option<PathBuf>,
     backup_dir: Option<PathBuf>,
     roots: Option<AutomationRoots>,
+    no_keychain: bool,
 ) -> Result<Engine, Box<dyn std::error::Error>> {
     let base = default_data_dir();
     let db_path = db.unwrap_or_else(|| base.join("hub.db"));
@@ -226,7 +230,11 @@ fn open_engine(
         || base.join("credentials.json"),
         |p| p.join("credentials.json"),
     );
-    let creds = Box::new(DesktopCredentialStore::open(creds_path));
+    let creds = if no_keychain {
+        Box::new(DesktopCredentialStore::open_file_only(creds_path))
+    } else {
+        Box::new(DesktopCredentialStore::open(creds_path))
+    };
     Ok(Engine::open(&db_path, backups, roots, creds)?)
 }
 
@@ -356,7 +364,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         };
         let roots = AutomationRoots::new(&read_root, &write_root)?;
-        let engine = open_engine(cli.db, cli.backup_dir, Some(roots))?;
+        let engine = open_engine(cli.db, cli.backup_dir, Some(roots), cli.no_keychain)?;
         if let Some(bind_raw) = http_bind {
             let bind_addr: std::net::SocketAddr = bind_raw
                 .parse()
@@ -374,7 +382,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return mcp::serve_stdio(engine).await;
     }
 
-    let mut engine = open_engine(cli.db, cli.backup_dir, None)?;
+    let mut engine = open_engine(cli.db, cli.backup_dir, None, cli.no_keychain)?;
     if let Some(cmd) = to_command(cli.command)? {
         let output = engine.dispatch_async(cmd).await?;
         println!("{}", serde_json::to_string_pretty(&output)?);

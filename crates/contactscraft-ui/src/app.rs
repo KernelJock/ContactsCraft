@@ -1113,6 +1113,12 @@ impl ContactsCraftApp {
         if let Some(m) = modal_out.open_modal {
             self.open_modal(m);
         }
+        if let Some((provider, direction)) = modal_out.open_add_account {
+            self.open_modal(ActiveModal::AddAccount);
+            self.state.account_draft.set_provider(provider);
+            self.state.account_draft.sync_direction = direction;
+            self.state.account_draft.step = 1;
+        }
         if modal_out.close {
             self.dismiss_active_modal();
         }
@@ -1127,6 +1133,11 @@ impl ContactsCraftApp {
         if matches!(self.state.active_modal, ActiveModal::SupportPrompt(_)) {
             self.state.last_seen_version = env!("CARGO_PKG_VERSION").to_owned();
         }
+        self.state.account_draft.clear_secrets();
+        self.state.mass_delete_sync_block = None;
+        self.state.force_sync_checked = false;
+        self.state.confirm_override_checked = false;
+        self.state.smart_fill_result = None;
         self.state.active_modal = ActiveModal::None;
     }
 }

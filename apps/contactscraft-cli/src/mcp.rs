@@ -1014,14 +1014,16 @@ async fn handle_request(engine: &mut Engine, req: &Value) -> Option<Value> {
     let method = match obj.get("method").and_then(Value::as_str) {
         Some(m) => m,
         None => {
-            return id.map(|resp_id| invalid_request(resp_id, "missing or non-string method"));
+            let resp_id = id.unwrap_or(Value::Null);
+            return Some(invalid_request(resp_id, "missing or non-string method"));
         }
     };
 
     // Notifications carry no `id` and expect no reply.
     let resp_id = id?;
     if method == "notifications/initialized" {
-        return None;
+        return (!resp_id.is_null())
+            .then(|| json!({ "jsonrpc": "2.0", "id": resp_id, "result": {} }));
     }
 
     let response = match method {
@@ -1159,16 +1161,70 @@ pub async fn serve_http(engine: Engine, bind_addr: std::net::SocketAddr) -> Resu
     eprintln!("ContactsCraft MCP HTTP listening on http://{local_addr}/mcp");
 
     let shared_engine = std::sync::Arc::new(tokio::sync::Mutex::new(engine));
+    let conn_limit = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
     loop {
         let (stream, _peer) = listener
             .accept()
             .await
             .map_err(|e| format!("MCP HTTP accept failed: {e}"))?;
+        let Ok(permit) = std::sync::Arc::clone(&conn_limit).try_acquire_owned() else {
+            let _ = stream;
+            continue;
+        };
         let eng = std::sync::Arc::clone(&shared_engine);
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = handle_http_connection(stream, eng).await;
         });
     }
+}
+
+fn is_loopback_host_header(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split_once(']').map(|(h, _)| h).unwrap_or("")
+    } else if let Some((h, port)) = trimmed.rsplit_once(':') {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_loopback_origin_header(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"));
+    let Some(after_scheme) = rest else {
+        return false;
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    !authority.contains('@') && is_loopback_host_header(authority)
+}
+
+fn is_json_content_type(raw: &str) -> bool {
+    raw.split(';')
+        .next()
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
 }
 
 async fn write_http_response(
@@ -1190,11 +1246,66 @@ async fn write_http_response(
     Ok(())
 }
 
+fn parse_mcp_http_headers<'a>(
+    lines: impl Iterator<Item = &'a str>,
+) -> Result<usize, (&'static str, &'static str)> {
+    let mut content_length: Option<usize> = None;
+    let mut has_host = false;
+    let mut valid_host = false;
+    let mut invalid_origin = false;
+    let mut content_type_ok = false;
+    let mut has_chunked = false;
+    for line in lines {
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
+        let hdr = name.trim();
+        if hdr.eq_ignore_ascii_case("host") {
+            has_host = true;
+            valid_host = is_loopback_host_header(val);
+        } else if hdr.eq_ignore_ascii_case("origin") {
+            invalid_origin |= !is_loopback_origin_header(val);
+        } else if hdr.eq_ignore_ascii_case("content-type") {
+            content_type_ok = is_json_content_type(val);
+        } else if hdr.eq_ignore_ascii_case("transfer-encoding") {
+            has_chunked |= val.to_ascii_lowercase().contains("chunked");
+        } else if hdr.eq_ignore_ascii_case("content-length") {
+            match val.trim().parse::<u64>() {
+                Ok(n) if n <= MAX_MCP_LINE_BYTES => {
+                    content_length = usize::try_from(n).ok();
+                }
+                Ok(_) => return Err(("413 Payload Too Large", "request body exceeds 2 MiB limit")),
+                Err(_) => return Err(("400 Bad Request", "invalid Content-Length")),
+            }
+        }
+    }
+    if has_host && !valid_host {
+        return Err(("403 Forbidden", "non-loopback Host rejected"));
+    }
+    if invalid_origin {
+        return Err(("403 Forbidden", "cross-origin request rejected"));
+    }
+    if !content_type_ok {
+        return Err((
+            "415 Unsupported Media Type",
+            "expected Content-Type: application/json",
+        ));
+    }
+    if has_chunked {
+        return Err((
+            "501 Not Implemented",
+            "chunked Transfer-Encoding is not supported",
+        ));
+    }
+    content_length.ok_or(("411 Length Required", "Content-Length header is required"))
+}
+
 async fn handle_http_connection(
     mut stream: tokio::net::TcpStream,
     engine: std::sync::Arc<tokio::sync::Mutex<Engine>>,
 ) -> std::io::Result<()> {
     const MAX_HEADER_BYTES: usize = 32 * 1024;
+    const HTTP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
 
@@ -1211,7 +1322,10 @@ async fn handle_http_connection(
             )
             .await;
         }
-        let n = stream.read(&mut chunk).await?;
+        let read_res = tokio::time::timeout(HTTP_IO_TIMEOUT, stream.read(&mut chunk)).await;
+        let Ok(Ok(n)) = read_res else {
+            return Ok(());
+        };
         if n == 0 {
             return Ok(());
         }
@@ -1239,36 +1353,12 @@ async fn handle_http_connection(
         .await;
     }
 
-    let mut content_length: usize = 0;
-    for line in lines {
-        if let Some((name, val)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
-            match val.trim().parse::<u64>() {
-                Ok(n) if n <= MAX_MCP_LINE_BYTES => {
-                    content_length = usize::try_from(n).unwrap_or(0);
-                }
-                Ok(_) => {
-                    return write_http_response(
-                        &mut stream,
-                        "413 Payload Too Large",
-                        "text/plain",
-                        b"request body exceeds 2 MiB limit",
-                    )
-                    .await;
-                }
-                Err(_) => {
-                    return write_http_response(
-                        &mut stream,
-                        "400 Bad Request",
-                        "text/plain",
-                        b"invalid Content-Length",
-                    )
-                    .await;
-                }
-            }
+    let content_length = match parse_mcp_http_headers(lines) {
+        Ok(n) => n,
+        Err((status, msg)) => {
+            return write_http_response(&mut stream, status, "text/plain", msg.as_bytes()).await;
         }
-    }
+    };
 
     let body_start = header_end + 4;
     let mut body = buf[body_start..].to_vec();
@@ -1282,7 +1372,9 @@ async fn handle_http_connection(
         .await;
     }
     while body.len() < content_length {
-        let n = stream.read(&mut chunk).await?;
+        let Ok(Ok(n)) = tokio::time::timeout(HTTP_IO_TIMEOUT, stream.read(&mut chunk)).await else {
+            return Ok(());
+        };
         if n == 0 {
             break;
         }

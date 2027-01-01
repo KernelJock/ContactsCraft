@@ -35,6 +35,7 @@ pub struct ModalOutput {
     pub open_inspector: Option<ContactDraft>,
     pub navigate: Option<NavSection>,
     pub open_modal: Option<ActiveModal>,
+    pub open_add_account: Option<(ProviderKind, SyncDirection)>,
 }
 
 /// Render whichever modal dialog is currently active.
@@ -5069,9 +5070,7 @@ fn render_wizard_step_connect(
             (ProviderKind::MacOs, "Connect Local macOS"),
         ] {
             if ui.button(label).clicked() {
-                state.account_draft.set_provider(provider);
-                state.account_draft.sync_direction = SyncDirection::PullOnly;
-                out.open_modal = Some(ActiveModal::AddAccount);
+                out.open_add_account = Some((provider, SyncDirection::PullOnly));
             }
         }
     });

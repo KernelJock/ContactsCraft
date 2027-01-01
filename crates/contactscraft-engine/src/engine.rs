@@ -215,14 +215,17 @@ impl Engine {
         Ok(())
     }
 
-    /// Reload workspace state from SQLite and update the tracked `PRAGMA data_version`.
-    /// Clear any leftover cross-process sync lease (safe on desktop app startup).
+    /// Clear any genuinely stale cross-process sync lease (safe on desktop app startup).
     pub fn clear_stale_sync_lease(&mut self) -> Result<(), EngineError> {
-        self.store.clear_sync_lease()
+        self.store.clear_stale_sync_lease(Utc::now(), 120)?;
+        Ok(())
     }
 
+    /// Reload workspace state from SQLite and clear stale undo/redo snapshots.
     pub fn reload(&mut self) -> Result<(), EngineError> {
         self.workspace = self.store.load_workspace()?;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
         self.last_data_version = self.store.data_version().unwrap_or(self.last_data_version);
         Ok(())
     }
@@ -259,15 +262,13 @@ impl Engine {
         self.credentials.as_mut()
     }
 
-    fn sync_group_memberships(&mut self) {
-        let valid_group_ids: HashSet<Uuid> =
-            self.workspace.hub.groups.iter().map(|g| g.id).collect();
-        for c in &mut self.workspace.hub.contacts {
+    fn sync_group_memberships_ws(ws: &mut LoadedWorkspace) {
+        let valid_group_ids: HashSet<Uuid> = ws.hub.groups.iter().map(|g| g.id).collect();
+        for c in &mut ws.hub.contacts {
             c.groups.retain(|gid| valid_group_ids.contains(gid));
         }
-        for g in &mut self.workspace.hub.groups {
-            g.members = self
-                .workspace
+        for g in &mut ws.hub.groups {
+            g.members = ws
                 .hub
                 .contacts
                 .iter()
@@ -277,16 +278,36 @@ impl Engine {
         }
     }
 
-    /// Persist current workspace state to SQLite, reloading from disk on write failure so
-    /// in-memory state does not silently diverge from the database.
-    fn persist(&mut self) -> Result<(), EngineError> {
+    fn sync_group_memberships(&mut self) {
+        Self::sync_group_memberships_ws(&mut self.workspace);
+    }
+
+    fn persist_with_expected_version(&mut self, expected_version: i64) -> Result<(), EngineError> {
         self.sync_group_memberships();
-        if let Err(err) = self.store.save_workspace(&self.workspace) {
-            let _ = self.reload();
-            return Err(err);
+        match self.store.save_workspace_checked(
+            &mut self.workspace,
+            Some(expected_version),
+            |ws, latest| {
+                Self::merge_concurrent_local_edits(ws, latest);
+                Self::sync_group_memberships_ws(ws);
+            },
+        ) {
+            Ok(new_ver) => {
+                self.last_data_version = new_ver;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.reload();
+                Err(err)
+            }
         }
-        self.last_data_version = self.store.data_version().unwrap_or(self.last_data_version);
-        Ok(())
+    }
+
+    /// Persist current workspace state to SQLite, atomically merging concurrent external commits
+    /// inside `BEGIN IMMEDIATE` and reloading from disk on write failure.
+    fn persist(&mut self) -> Result<(), EngineError> {
+        let expected = self.last_data_version;
+        self.persist_with_expected_version(expected)
     }
 
     fn record_activity(
@@ -547,12 +568,15 @@ impl Engine {
         };
         let label = prev.label.clone();
         let current = self.capture_undo_snapshot(&label);
+        self.apply_undo_snapshot(prev);
+        if let Err(err) = self.persist() {
+            self.undo_stack.push(current);
+            return Err(err);
+        }
         self.redo_stack.push(current);
         if self.redo_stack.len() > MAX_UNDO_HISTORY {
             self.redo_stack.remove(0);
         }
-        self.apply_undo_snapshot(prev);
-        self.persist()?;
         self.record_activity(
             "details",
             "undo",
@@ -569,12 +593,15 @@ impl Engine {
         };
         let label = next.label.clone();
         let current = self.capture_undo_snapshot(&label);
+        self.apply_undo_snapshot(next);
+        if let Err(err) = self.persist() {
+            self.redo_stack.push(current);
+            return Err(err);
+        }
         self.undo_stack.push(current);
         if self.undo_stack.len() > MAX_UNDO_HISTORY {
             self.undo_stack.remove(0);
         }
-        self.apply_undo_snapshot(next);
-        self.persist()?;
         self.record_activity(
             "details",
             "redo",
@@ -987,16 +1014,46 @@ impl Engine {
         provider_filter: Option<&str>,
         force: bool,
     ) -> Result<CommandOutput, EngineError> {
+        const SYNC_LEASE_TTL_SECS: i64 = 120;
         let lease_owner = Uuid::new_v4().to_string();
         if !self
             .store
-            .try_acquire_sync_lease(&lease_owner, Utc::now(), 300)?
+            .try_acquire_sync_lease(&lease_owner, Utc::now(), SYNC_LEASE_TTL_SECS)?
         {
             return Err(EngineError::Sync(SyncError::Busy));
         }
 
+        let db_path = self.store.db_path().map(Path::to_path_buf);
+        let mut lease_guard = SyncLeaseDropGuard {
+            db_path: db_path.clone(),
+            owner: lease_owner.clone(),
+            armed: true,
+        };
+        let renew_handle = db_path.map(|path| {
+            let owner = lease_owner.clone();
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    let p = path.clone();
+                    let o = owner.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(mut s) = HubStore::open(&p) {
+                            let _ = s.renew_sync_lease(&o, Utc::now());
+                        }
+                    })
+                    .await;
+                }
+            })
+        });
+
         let res = self.run_sync_inner(provider_filter, force).await;
+        if let Some(handle) = renew_handle {
+            handle.abort();
+        }
         let _ = self.store.release_sync_lease(&lease_owner);
+        lease_guard.armed = false;
         res
     }
 
@@ -1147,46 +1204,116 @@ impl Engine {
         refresh_errors
     }
 
-    fn merge_concurrent_local_edits(&mut self, latest: LoadedWorkspace) {
-        let synced_contact_ids: HashSet<Uuid> =
-            self.workspace.hub.contacts.iter().map(|c| c.id).collect();
-        for latest_contact in latest.hub.contacts {
-            if !synced_contact_ids.contains(&latest_contact.id) {
-                self.workspace.hub.contacts.push(latest_contact);
-            } else if let Some(slot) = self
-                .workspace
-                .hub
-                .contacts
-                .iter_mut()
-                .find(|c| c.id == latest_contact.id)
-                && latest_contact.updated_at > slot.updated_at
-            {
-                let mut merged = latest_contact;
-                for (k, v) in &slot.links {
-                    merged.links.insert(k.clone(), v.clone());
-                }
-                for (k, v) in &slot.source_accounts {
-                    merged.source_accounts.insert(k.clone(), v.clone());
-                }
-                *slot = merged;
-            }
-        }
-        let synced_group_ids: HashSet<Uuid> =
-            self.workspace.hub.groups.iter().map(|g| g.id).collect();
-        for g in latest.hub.groups {
-            if !synced_group_ids.contains(&g.id) {
-                self.workspace.hub.groups.push(g);
-            }
-        }
-        let synced_filter_ids: HashSet<String> = self
-            .workspace
-            .smart_filters
+    fn merge_concurrent_local_edits(ws: &mut LoadedWorkspace, latest: LoadedWorkspace) {
+        // 1. Merge deleted contact/group tombstones first so concurrent deletes aren't resurrected.
+        let mut tomb_contact_ids: HashSet<String> = ws
+            .hub
+            .deleted_contacts
             .iter()
-            .map(|f| f.id.clone())
+            .map(|t| t.contact_id.clone())
             .collect();
+        for tomb in latest.hub.deleted_contacts {
+            if tomb_contact_ids.insert(tomb.contact_id.clone()) {
+                ws.hub.deleted_contacts.push(tomb);
+            }
+        }
+        ws.hub
+            .contacts
+            .retain(|c| !tomb_contact_ids.contains(&c.id.to_string()));
+
+        let mut tomb_group_ids: HashSet<String> = ws
+            .hub
+            .deleted_groups
+            .iter()
+            .map(|t| t.group_id.clone())
+            .collect();
+        for dg in latest.hub.deleted_groups {
+            if tomb_group_ids.insert(dg.group_id.clone()) {
+                ws.hub.deleted_groups.push(dg);
+            }
+        }
+        ws.hub
+            .groups
+            .retain(|g| !tomb_group_ids.contains(&g.id.to_string()));
+
+        // 2. Merge contacts using an O(1) index map and preserve explicit ResyncContact resets.
+        let mut idx_by_id: HashMap<Uuid, usize> = ws
+            .hub
+            .contacts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id, i))
+            .collect();
+        for latest_contact in latest.hub.contacts {
+            if tomb_contact_ids.contains(&latest_contact.id.to_string()) {
+                continue;
+            }
+            if let Some(&idx) = idx_by_id.get(&latest_contact.id) {
+                let slot = &mut ws.hub.contacts[idx];
+                if latest_contact.updated_at > slot.updated_at {
+                    let mut merged = latest_contact;
+                    for (k, v) in &slot.links {
+                        let resync_reset = merged
+                            .links
+                            .get(k)
+                            .is_some_and(|ml| ml.last_synced_hash.is_none() && !ml.read_only);
+                        if !resync_reset {
+                            merged.links.insert(k.clone(), v.clone());
+                        }
+                    }
+                    for (k, v) in &slot.source_accounts {
+                        merged.source_accounts.insert(k.clone(), v.clone());
+                    }
+                    *slot = merged;
+                }
+            } else {
+                let pos = ws.hub.contacts.len();
+                idx_by_id.insert(latest_contact.id, pos);
+                ws.hub.contacts.push(latest_contact);
+            }
+        }
+
+        // 3. Merge groups, accounts, smart filters, ignored pairs, and pending conflicts.
+        let synced_group_ids: HashSet<Uuid> = ws.hub.groups.iter().map(|g| g.id).collect();
+        for g in latest.hub.groups {
+            if !tomb_group_ids.contains(&g.id.to_string()) && !synced_group_ids.contains(&g.id) {
+                ws.hub.groups.push(g);
+            }
+        }
+        let error_by_acc: HashMap<String, Option<String>> = ws
+            .hub
+            .accounts
+            .iter()
+            .map(|a| (a.id.clone(), a.last_error.clone()))
+            .collect();
+        ws.hub.accounts = latest
+            .hub
+            .accounts
+            .into_iter()
+            .map(|mut acc| {
+                if let Some(err) = error_by_acc.get(&acc.id) {
+                    acc.last_error = err.clone();
+                }
+                acc
+            })
+            .collect();
+        let synced_filter_ids: HashSet<String> =
+            ws.smart_filters.iter().map(|f| f.id.clone()).collect();
         for f in latest.smart_filters {
             if !synced_filter_ids.contains(&f.id) {
-                self.workspace.smart_filters.push(f);
+                ws.smart_filters.push(f);
+            }
+        }
+        ws.ignored_pairs.merge_from(latest.ignored_pairs);
+        let conflict_ids: HashSet<String> = ws
+            .hub
+            .pending_conflicts
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        for c in latest.hub.pending_conflicts {
+            if !conflict_ids.contains(&c.id) {
+                ws.hub.pending_conflicts.push(c);
             }
         }
     }
@@ -1265,12 +1392,6 @@ impl Engine {
             )
             .await?;
 
-        if self.store.data_version()? != pre_sync_version
-            && let Ok(latest) = self.store.load_workspace()
-        {
-            self.merge_concurrent_local_edits(latest);
-        }
-
         for acc in &mut self.workspace.hub.accounts {
             if let Some(err) = refresh_errors.get(&acc.id) {
                 acc.last_error = Some(err.clone());
@@ -1314,7 +1435,7 @@ impl Engine {
             &self.workspace.hub.deleted_contacts,
             &field_changes,
         );
-        self.persist()?;
+        self.persist_with_expected_version(pre_sync_version)?;
 
         let error_count = account_summaries
             .iter()
@@ -2288,7 +2409,17 @@ impl Engine {
     }
 
     fn import_file(&mut self, path: &Path) -> Result<CommandOutput, EngineError> {
+        const MAX_IMPORT_FILE_BYTES: u64 = 50 * 1024 * 1024;
         let safe_path = self.resolve_read_path(path)?;
+        let file_len = fs::metadata(&safe_path)
+            .map_err(|e| EngineError::Storage(format!("failed inspecting import file: {e}")))?
+            .len();
+        if file_len > MAX_IMPORT_FILE_BYTES {
+            return Err(EngineError::Validation(format!(
+                "import file exceeds {} MiB limit",
+                MAX_IMPORT_FILE_BYTES / (1024 * 1024)
+            )));
+        }
         let ext = safe_path
             .extension()
             .and_then(|e| e.to_str())
@@ -2703,6 +2834,23 @@ fn credential_display_email(creds: &ProviderCredentials) -> Option<String> {
         ProviderCredentials::OAuth2 { email: None, .. }
         | ProviderCredentials::LocalOs
         | ProviderCredentials::ApiKey { .. } => None,
+    }
+}
+
+struct SyncLeaseDropGuard {
+    db_path: Option<std::path::PathBuf>,
+    owner: String,
+    armed: bool,
+}
+
+impl Drop for SyncLeaseDropGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(ref path) = self.db_path
+            && let Ok(mut store) = HubStore::open(path)
+        {
+            let _ = store.release_sync_lease(&self.owner);
+        }
     }
 }
 

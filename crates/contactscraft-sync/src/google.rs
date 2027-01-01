@@ -30,6 +30,9 @@ pub const GOOGLE_BATCH_GET_CHUNK_SIZE: usize = 50;
 pub const GOOGLE_BATCH_DELETE_CHUNK_SIZE: usize = 500;
 const PHOTO_DOWNLOAD_CONCURRENCY: usize = 8;
 const GOOGLE_MAX_PHOTOS_PER_SYNC: usize = 20;
+const GOOGLE_MAX_PHOTO_BYTES: u64 = 10 * 1024 * 1024;
+const GOOGLE_MAX_SYNC_PAGES: usize = 500;
+const GOOGLE_MAX_GROUP_MEMBERS_CHUNK: usize = 1000;
 const GOOGLE_METADATA_KEY: &str = "google_contact_metadata";
 
 /// Person fields requested during `connections.list`.
@@ -514,19 +517,18 @@ fn parse_google_birthday(bday: &str) -> Option<Value> {
         let (m, d) = rest.split_once('-')?;
         let month = m.parse::<u32>().ok()?;
         let day = d.parse::<u32>().ok()?;
-        if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-            return None;
-        }
+        chrono::NaiveDate::from_ymd_opt(2000, month, day)?;
         return Some(json!({ "month": month, "day": day }));
     }
     let parts: Vec<&str> = trimmed.split('-').collect();
     if parts.len() == 3 {
-        let year = parts[0].parse::<u32>().ok()?;
+        let year = parts[0].parse::<i32>().ok()?;
         let month = parts[1].parse::<u32>().ok()?;
         let day = parts[2].parse::<u32>().ok()?;
-        if year == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        if year <= 0 {
             return None;
         }
+        chrono::NaiveDate::from_ymd_opt(year, month, day)?;
         return Some(json!({ "year": year, "month": month, "day": day }));
     }
     None
@@ -629,8 +631,45 @@ fn normalize_resource_name(rn: &str) -> String {
     }
 }
 
+fn encode_resource_name_path(rn: &str) -> String {
+    rn.trim_matches('/')
+        .split('/')
+        .map(|seg| {
+            let mut out = String::with_capacity(seg.len());
+            for byte in seg.bytes() {
+                let safe =
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+                if safe {
+                    out.push(byte as char);
+                } else {
+                    out.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn is_allowed_photo_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => {
+            matches!(
+                parsed.host_str(),
+                Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]")
+            )
+        }
+        _ => false,
+    }
+}
+
 /// Match an unlinked canonical contact against existing Google connections by normalized email,
-/// last-10-digit phone, or normalized full name to prevent duplicate `batchCreateContacts`.
+/// last-10-digit phone, or normalized full name (when emails/phones do not conflict) to prevent
+/// duplicate `batchCreateContacts`.
 #[must_use]
 pub fn find_existing_google_match(
     contact: &CanonicalContact,
@@ -655,21 +694,29 @@ pub fn find_existing_google_match(
         if rec.deleted {
             continue;
         }
-        if rec
+        let rec_emails: HashSet<String> = rec
             .emails
             .iter()
-            .any(|e| emails.contains(&normalize_email(&e.email)))
-        {
+            .map(|e| normalize_email(&e.email))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !emails.is_empty() && rec_emails.iter().any(|e| emails.contains(e)) {
             return Some(rec.remote_id.clone());
         }
-        if rec.phones.iter().any(|p| {
-            phone_match_keys(&p.number, p.country_code.as_deref())
-                .iter()
-                .any(|k| phones.contains(k))
-        }) {
+        let rec_phones: HashSet<String> = rec
+            .phones
+            .iter()
+            .flat_map(|p| phone_match_keys(&p.number, p.country_code.as_deref()))
+            .collect();
+        if !phones.is_empty() && rec_phones.iter().any(|k| phones.contains(k)) {
             return Some(rec.remote_id.clone());
         }
         if !full_name.is_empty() && full_name != "unknown" {
+            let emails_conflict = !emails.is_empty() && !rec_emails.is_empty();
+            let phones_conflict = !phones.is_empty() && !rec_phones.is_empty();
+            if emails_conflict || phones_conflict {
+                continue;
+            }
             let rname = format!("{} {}", rec.first_name.trim(), rec.last_name.trim())
                 .trim()
                 .to_ascii_lowercase();
@@ -767,7 +814,12 @@ impl GoogleConnector {
         let mut next_sync_token: Option<String> = None;
 
         let mut page_index = 0usize;
+        let mut seen_page_tokens: HashSet<String> = HashSet::new();
         loop {
+            if page_index >= GOOGLE_MAX_SYNC_PAGES {
+                sync_log_warn("Google connections.list hit max page cap; stopping pagination");
+                break;
+            }
             page_index += 1;
             let url = format!("{}/people/me/connections", self.api_base);
             let resp = self
@@ -792,6 +844,7 @@ impl GoogleConnector {
                 );
                 active_sync_token = None;
                 page_token = None;
+                seen_page_tokens.clear();
                 page_index = 0;
                 records.clear();
                 deleted_remote_ids.clear();
@@ -827,7 +880,9 @@ impl GoogleConnector {
                 next_sync_token = Some(nst.to_owned());
             }
             match body.get("nextPageToken").and_then(Value::as_str) {
-                Some(pt) if !pt.is_empty() => page_token = Some(pt.to_owned()),
+                Some(pt) if !pt.is_empty() && seen_page_tokens.insert(pt.to_owned()) => {
+                    page_token = Some(pt.to_owned());
+                }
                 _ => break,
             }
         }
@@ -855,19 +910,35 @@ impl GoogleConnector {
         for chunk in targets.chunks(PHOTO_DOWNLOAD_CONCURRENCY) {
             let mut set = tokio::task::JoinSet::new();
             for (idx, url) in chunk {
+                if !is_allowed_photo_url(url) {
+                    continue;
+                }
                 let idx = *idx;
                 let url = url.clone();
                 let client = self.client.clone();
                 set.spawn(async move {
-                    let resp = client.get(&url).send().await.ok()?;
+                    let mut resp = client.get(&url).send().await.ok()?;
                     if !resp.status().is_success() {
                         return None;
                     }
-                    let bytes = resp.bytes().await.ok()?;
-                    if bytes.is_empty() {
+                    if resp
+                        .content_length()
+                        .is_some_and(|len| len > GOOGLE_MAX_PHOTO_BYTES)
+                    {
                         return None;
                     }
-                    let vec = bytes.to_vec();
+                    let mut vec = Vec::new();
+                    while let Ok(Some(part)) = resp.chunk().await {
+                        if (vec.len() as u64).saturating_add(part.len() as u64)
+                            > GOOGLE_MAX_PHOTO_BYTES
+                        {
+                            return None;
+                        }
+                        vec.extend_from_slice(&part);
+                    }
+                    if vec.is_empty() {
+                        return None;
+                    }
                     let hash = compute_photo_sha256(&vec);
                     Some((idx, vec, hash))
                 });
@@ -882,80 +953,105 @@ impl GoogleConnector {
     }
 
     async fn pull_groups(&self, token: &str) -> Result<Vec<RemoteGroupRecord>, SyncError> {
+        let mut groups = Vec::new();
+        let mut page_token: Option<String> = None;
+        let mut seen_tokens: HashSet<String> = HashSet::new();
+        let mut page_index = 0usize;
         let url = format!("{}/contactGroups", self.api_base);
-        let resp = self
-            .send_with_backoff(|| self.client.get(&url).bearer_auth(token))
-            .await?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
+
+        loop {
+            if page_index >= GOOGLE_MAX_SYNC_PAGES {
+                sync_log_warn("Google contactGroups.list hit max page cap; stopping pagination");
+                break;
+            }
+            page_index += 1;
+            let resp = self
+                .send_with_backoff(|| {
+                    let mut req = self
+                        .client
+                        .get(&url)
+                        .bearer_auth(token)
+                        .query(&[("pageSize", "1000")]);
+                    if let Some(pt) = page_token.as_deref() {
+                        req = req.query(&[("pageToken", pt)]);
+                    }
+                    req
+                })
+                .await?;
+            if !resp.status().is_success() {
+                break;
+            }
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| SyncError::Http(e.to_string()))?;
+            if let Some(arr) = body.get("contactGroups").and_then(Value::as_array) {
+                for g in arr {
+                    let Some(rn) = g.get("resourceName").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if is_system_group_resource(rn) {
+                        continue;
+                    }
+                    let gtype = g.get("groupType").and_then(Value::as_str).unwrap_or("");
+                    if gtype == "SYSTEM_CONTACT_GROUP" {
+                        continue;
+                    }
+                    let name = g.get("name").and_then(Value::as_str).unwrap_or(rn);
+                    groups.push(RemoteGroupRecord {
+                        remote_id: rn.to_owned(),
+                        name: name.to_owned(),
+                        member_remote_ids: Vec::new(),
+                    });
+                }
+            }
+            match body.get("nextPageToken").and_then(Value::as_str) {
+                Some(pt) if !pt.is_empty() && seen_tokens.insert(pt.to_owned()) => {
+                    page_token = Some(pt.to_owned());
+                }
+                _ => break,
+            }
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| SyncError::Http(e.to_string()))?;
-        let groups = body
-            .get("contactGroups")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|g| {
-                        let rn = g.get("resourceName")?.as_str()?;
-                        if is_system_group_resource(rn) {
-                            return None;
-                        }
-                        let gtype = g.get("groupType").and_then(Value::as_str).unwrap_or("");
-                        if gtype == "SYSTEM_CONTACT_GROUP" {
-                            return None;
-                        }
-                        let name = g.get("name").and_then(Value::as_str).unwrap_or(rn);
-                        Some(RemoteGroupRecord {
-                            remote_id: rn.to_owned(),
-                            name: name.to_owned(),
-                            member_remote_ids: Vec::new(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         Ok(groups)
     }
 
-    async fn fetch_person_etag_and_metadata(
+    async fn fetch_person_snapshot(
         &self,
         token: &str,
         resource_name: &str,
-    ) -> GoogleEtagMeta {
+    ) -> (Option<String>, Option<Value>, Option<RemoteContactRecord>) {
         let rn = normalize_resource_name(resource_name);
-        let url = format!("{}/{rn}", self.api_base);
+        let url = format!("{}/{}", self.api_base, encode_resource_name_path(&rn));
         let Ok(resp) = self
             .send_with_backoff(|| {
                 self.client
                     .get(&url)
                     .bearer_auth(token)
-                    .query(&[("personFields", "metadata")])
+                    .query(&[("personFields", GOOGLE_PERSON_FIELDS)])
             })
             .await
         else {
-            return (None, None);
+            return (None, None, None);
         };
         if !resp.status().is_success() {
-            return (None, None);
+            return (None, None, None);
         }
         let Ok(body) = resp.json::<Value>().await else {
-            return (None, None);
+            return (None, None, None);
         };
         (
             extract_google_person_etag(&body),
             sanitize_google_contact_metadata(&body),
+            person_json_to_record(&body),
         )
     }
 
-    /// Batch-fetch fresh ETags and `CONTACT`-only `metadata` via `people:batchGet` in chunks of 50.
-    pub async fn fetch_person_etags_batch(
+    async fn fetch_person_snapshots_batch(
         &self,
         token: &str,
         resource_names: &[String],
-    ) -> GoogleEtagMetaMap {
+        person_fields: &str,
+    ) -> BTreeMap<String, (Option<String>, Option<Value>, Option<RemoteContactRecord>)> {
         let mut results = BTreeMap::new();
         let mut unique: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -976,7 +1072,7 @@ impl GoogleConnector {
                         .client
                         .get(&url)
                         .bearer_auth(token)
-                        .query(&[("personFields", "metadata")]);
+                        .query(&[("personFields", person_fields)]);
                     for rn in chunk {
                         req = req.query(&[("resourceNames", rn.as_str())]);
                     }
@@ -1016,18 +1112,107 @@ impl GoogleConnector {
                     let norm = normalize_resource_name(rn);
                     let etag = extract_google_person_etag(person);
                     let meta = sanitize_google_contact_metadata(person);
-                    results.insert(norm, (etag, meta));
+                    let snap = person_json_to_record(person);
+                    results.insert(norm, (etag, meta, snap));
                 }
             }
         }
         results
     }
 
+    async fn search_remote_match(
+        &self,
+        token: &str,
+        contact: &CanonicalContact,
+    ) -> Option<RemoteContactRecord> {
+        let query = contact
+            .emails
+            .first()
+            .map(|e| e.email.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let full = format!("{} {}", contact.first_name.trim(), contact.last_name.trim())
+                    .trim()
+                    .to_owned();
+                (!full.is_empty()).then_some(full)
+            })?;
+        let url = format!("{}/people:searchContacts", self.api_base);
+        let resp = self
+            .client
+            .get(&url)
+            .bearer_auth(token)
+            .query(&[
+                ("query", query.as_str()),
+                ("readMask", GOOGLE_PERSON_FIELDS),
+                ("pageSize", "10"),
+            ])
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: Value = resp.json().await.ok()?;
+        let candidates: Vec<RemoteContactRecord> = body
+            .get("results")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.get("person").and_then(person_json_to_record))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let matched_rn = find_existing_google_match(contact, &candidates)?;
+        candidates.into_iter().find(|r| r.remote_id == matched_rn)
+    }
+
+    /// Batch-fetch fresh ETags and `CONTACT`-only `metadata` via `people:batchGet` in chunks of 50.
+    pub async fn fetch_person_etags_batch(
+        &self,
+        token: &str,
+        resource_names: &[String],
+    ) -> GoogleEtagMetaMap {
+        self.fetch_person_snapshots_batch(token, resource_names, "metadata")
+            .await
+            .into_iter()
+            .map(|(k, (etag, meta, _))| (k, (etag, meta)))
+            .collect()
+    }
+
+    fn parse_google_item_error(entry: &Value) -> Option<String> {
+        let http_code = entry.get("httpStatusCode").and_then(Value::as_i64);
+        let status_obj = entry.get("status");
+        let status_code = status_obj
+            .and_then(|s| s.get("code"))
+            .and_then(Value::as_i64);
+        let status_msg = status_obj
+            .and_then(|s| s.get("message"))
+            .and_then(Value::as_str);
+        if let Some(code) = http_code
+            && !(200..300).contains(&code)
+        {
+            return Some(match status_msg {
+                Some(m) => format!("HTTP {code}: {m}"),
+                None => format!("HTTP {code}"),
+            });
+        }
+        if let Some(code) = status_code
+            && code != 0
+        {
+            return Some(match status_msg {
+                Some(m) => format!("status {code}: {m}"),
+                None => format!("status {code}"),
+            });
+        }
+        None
+    }
+
     async fn batch_update_contacts_with_meta(
         &self,
         creds: &ProviderCredentials,
         updates: &[(String, Value)],
-    ) -> Result<GoogleEtagMetaMap, SyncError> {
+    ) -> Result<GoogleUpdateResultMap, SyncError> {
         let token = Self::bearer(creds)?;
         let mut deduped: BTreeMap<String, Value> = BTreeMap::new();
         for (rn, payload) in updates {
@@ -1074,10 +1259,20 @@ impl GoogleConnector {
             if let Some(results) = json_body.get("updateResult").and_then(Value::as_object) {
                 for (rn, entry) in results {
                     let norm = normalize_resource_name(rn);
-                    let person = entry.get("person");
-                    let etag = person.and_then(extract_google_person_etag);
-                    let meta = person.and_then(sanitize_google_contact_metadata);
-                    out.insert(norm, (etag, meta));
+                    if let Some(err_msg) = Self::parse_google_item_error(entry) {
+                        out.insert(norm, Err(err_msg));
+                        continue;
+                    }
+                    let Some(person) = entry.get("person") else {
+                        out.insert(
+                            norm,
+                            Err("Google batchUpdateContacts returned no person payload".to_owned()),
+                        );
+                        continue;
+                    };
+                    let etag = extract_google_person_etag(person);
+                    let meta = sanitize_google_contact_metadata(person);
+                    out.insert(norm, Ok((etag, meta)));
                 }
             }
         }
@@ -1091,16 +1286,19 @@ impl GoogleConnector {
         updates: &[(String, Value)],
     ) -> Result<BTreeMap<String, Option<String>>, SyncError> {
         let map = self.batch_update_contacts_with_meta(creds, updates).await?;
-        Ok(map.into_iter().map(|(rn, (etag, _))| (rn, etag)).collect())
+        Ok(map
+            .into_iter()
+            .filter_map(|(rn, res)| res.ok().map(|(etag, _)| (rn, etag)))
+            .collect())
     }
 
     async fn batch_create_contacts_with_meta(
         &self,
         creds: &ProviderCredentials,
         payloads: &[Value],
-    ) -> Result<Vec<(String, Option<String>, Option<Value>)>, SyncError> {
+    ) -> Result<Vec<Result<(String, Option<String>, Option<Value>), String>>, SyncError> {
         let token = Self::bearer(creds)?;
-        let mut created = Vec::new();
+        let mut created = Vec::with_capacity(payloads.len());
         for chunk in payloads.chunks(GOOGLE_BATCH_CREATE_CHUNK_SIZE) {
             let body = json!({
                 "contacts": chunk.iter().map(|p| json!({ "contactPerson": p })).collect::<Vec<_>>(),
@@ -1117,18 +1315,33 @@ impl GoogleConnector {
                 .json()
                 .await
                 .map_err(|e| SyncError::Http(e.to_string()))?;
+            let chunk_start = created.len();
             if let Some(arr) = json_body.get("createdPeople").and_then(Value::as_array) {
-                for item in arr {
+                for item in arr.iter().take(chunk.len()) {
+                    if let Some(err_msg) = Self::parse_google_item_error(item) {
+                        created.push(Err(err_msg));
+                        continue;
+                    }
                     if let Some(person) = item.get("person")
                         && let Some(rn) = person.get("resourceName").and_then(Value::as_str)
                     {
-                        created.push((
+                        created.push(Ok((
                             normalize_resource_name(rn),
                             extract_google_person_etag(person),
                             sanitize_google_contact_metadata(person),
+                        )));
+                    } else {
+                        created.push(Err(
+                            "Google batchCreateContacts entry missing person resourceName"
+                                .to_owned(),
                         ));
                     }
                 }
+            }
+            while created.len() - chunk_start < chunk.len() {
+                created.push(Err(
+                    "Google batchCreateContacts returned fewer entries than requested".to_owned(),
+                ));
             }
         }
         Ok(created)
@@ -1145,6 +1358,7 @@ impl GoogleConnector {
             .await?;
         Ok(created
             .into_iter()
+            .filter_map(Result::ok)
             .map(|(rn, etag, _)| (rn, etag))
             .collect())
     }
@@ -1156,7 +1370,11 @@ impl GoogleConnector {
         resource_names: &[String],
     ) -> Result<(), SyncError> {
         let token = Self::bearer(creds)?;
-        for chunk in resource_names.chunks(GOOGLE_BATCH_DELETE_CHUNK_SIZE) {
+        let normalized: Vec<String> = resource_names
+            .iter()
+            .map(|rn| normalize_resource_name(rn))
+            .collect();
+        for chunk in normalized.chunks(GOOGLE_BATCH_DELETE_CHUNK_SIZE) {
             let body = json!({ "resourceNames": chunk });
             let url = format!("{}/people:batchDeleteContacts", self.api_base);
             let resp = self
@@ -1169,6 +1387,39 @@ impl GoogleConnector {
         Ok(())
     }
 
+    /// Upload a contact photo via `updateContactPhoto`, requesting `personFields=metadata`
+    /// and returning `(local_avatar_hash, fresh_etag, sanitized_metadata)`.
+    pub async fn update_contact_photo_with_meta(
+        &self,
+        creds: &ProviderCredentials,
+        resource_name: &str,
+        jpeg_bytes: &[u8],
+        local_avatar_hash: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>, Option<Value>), SyncError> {
+        let token = Self::bearer(creds)?;
+        let norm_rn = normalize_resource_name(resource_name);
+        let url = format!(
+            "{}/{}:updateContactPhoto",
+            self.api_base,
+            encode_resource_name_path(&norm_rn)
+        );
+        let body = json!({
+            "photoBytes": BASE64_STANDARD.encode(jpeg_bytes),
+            "personFields": "metadata",
+        });
+        let resp = self
+            .send_with_backoff(|| self.client.patch(&url).bearer_auth(token).json(&body))
+            .await?;
+        if !resp.status().is_success() {
+            return Err(format_google_http_error("updateContactPhoto", resp).await);
+        }
+        let json_body: Value = resp.json().await.unwrap_or(Value::Null);
+        let person = json_body.get("person");
+        let fresh_etag = person.and_then(extract_google_person_etag);
+        let fresh_meta = person.and_then(sanitize_google_contact_metadata);
+        Ok((local_avatar_hash.map(str::to_owned), fresh_etag, fresh_meta))
+    }
+
     /// Upload a contact photo via `updateContactPhoto`, returning the local `avatar_hash` on success
     /// so Google's JPEG re-encoding does not trigger infinite re-upload loops.
     pub async fn update_contact_photo(
@@ -1178,18 +1429,10 @@ impl GoogleConnector {
         jpeg_bytes: &[u8],
         local_avatar_hash: Option<&str>,
     ) -> Result<Option<String>, SyncError> {
-        let token = Self::bearer(creds)?;
-        let url = format!("{}/{resource_name}:updateContactPhoto", self.api_base);
-        let body = json!({
-            "photoBytes": BASE64_STANDARD.encode(jpeg_bytes),
-        });
-        let resp = self
-            .send_with_backoff(|| self.client.patch(&url).bearer_auth(token).json(&body))
+        let (av, _, _) = self
+            .update_contact_photo_with_meta(creds, resource_name, jpeg_bytes, local_avatar_hash)
             .await?;
-        if !resp.status().is_success() {
-            return Err(format_google_http_error("updateContactPhoto", resp).await);
-        }
-        Ok(local_avatar_hash.map(str::to_owned))
+        Ok(av)
     }
 }
 
@@ -1231,6 +1474,16 @@ fn stored_meta_from_link_or_remote(
 
 type GoogleEtagMeta = (Option<String>, Option<Value>);
 type GoogleEtagMetaMap = BTreeMap<String, GoogleEtagMeta>;
+type GoogleUpdateResultMap = BTreeMap<String, Result<GoogleEtagMeta, String>>;
+
+enum UpdateChunkOutcome {
+    Updated(GoogleUpdateResultMap),
+    /// Per-item conflict detections from stale-ETag refresh when remote diverged from baseline.
+    WithConflicts {
+        updated: GoogleUpdateResultMap,
+        conflicts: BTreeMap<String, Option<String>>,
+    },
+}
 
 struct PendingGoogleUpdate {
     primary_idx: usize,
@@ -1317,7 +1570,7 @@ impl GoogleConnector {
         creds: &ProviderCredentials,
         items: &[PushBatchItem<'_>],
         chunk: &[PendingGoogleUpdate],
-    ) -> Result<GoogleEtagMetaMap, SyncError> {
+    ) -> Result<UpdateChunkOutcome, SyncError> {
         let payloads: Vec<(String, Value)> = chunk
             .iter()
             .map(|u| {
@@ -1335,66 +1588,89 @@ impl GoogleConnector {
             .collect();
 
         match self.batch_update_contacts_with_meta(creds, &payloads).await {
-            Ok(map) => Ok(map),
+            Ok(map) => Ok(UpdateChunkOutcome::Updated(map)),
             Err(SyncError::Http(msg)) if is_stale_etag_error(&msg) => {
                 sync_log_warn(&format!(
-                    "Google batchUpdateContacts hit stale ETag ({msg}); refreshing chunk of {} via people:batchGet and retrying once",
+                    "Google batchUpdateContacts hit stale ETag ({msg}); refreshing chunk of {} via people:batchGet",
                     chunk.len()
                 ));
                 let token = Self::bearer(creds)?;
                 let rns: Vec<String> = chunk.iter().map(|u| u.remote_id.clone()).collect();
-                let refreshed = self.fetch_person_etags_batch(token, &rns).await;
-                let retry_payloads: Vec<(String, Value)> = chunk
-                    .iter()
-                    .map(|u| {
-                        let (fresh_etag, fresh_meta) = refreshed
-                            .get(&u.remote_id)
-                            .cloned()
-                            .unwrap_or_else(|| (u.etag.clone(), u.metadata.clone()));
-                        let mut payload = canonical_to_google_person_payload(
-                            items[u.primary_idx].contact,
-                            fresh_etag.as_deref(),
-                        );
-                        apply_google_etag_and_metadata(
-                            &mut payload,
-                            fresh_etag.as_deref(),
-                            fresh_meta.as_ref(),
-                        );
-                        (u.remote_id.clone(), payload)
-                    })
-                    .collect();
-                let mut result = self
-                    .batch_update_contacts_with_meta(creds, &retry_payloads)
-                    .await?;
-                for (rn, (etag, meta)) in refreshed {
-                    let entry = result.entry(rn).or_insert((None, None));
-                    if entry.0.is_none() {
-                        entry.0 = etag;
+                let refreshed = self
+                    .fetch_person_snapshots_batch(token, &rns, GOOGLE_PERSON_FIELDS)
+                    .await;
+                let mut conflicts: BTreeMap<String, Option<String>> = BTreeMap::new();
+                let mut retry_payloads: Vec<(String, Value)> = Vec::new();
+                for u in chunk {
+                    let (fresh_etag, fresh_meta, snap) = refreshed
+                        .get(&u.remote_id)
+                        .cloned()
+                        .unwrap_or_else(|| (u.etag.clone(), u.metadata.clone(), None));
+                    if let Some(ref remote_rec) = snap
+                        && crate::hub::remote_matches_baseline(
+                            items[u.primary_idx].existing_link,
+                            remote_rec,
+                        ) == Some(false)
+                    {
+                        conflicts.insert(u.remote_id.clone(), fresh_etag);
+                        continue;
                     }
-                    if entry.1.is_none() {
-                        entry.1 = meta;
+                    let mut payload = canonical_to_google_person_payload(
+                        items[u.primary_idx].contact,
+                        fresh_etag.as_deref(),
+                    );
+                    apply_google_etag_and_metadata(
+                        &mut payload,
+                        fresh_etag.as_deref(),
+                        fresh_meta.as_ref(),
+                    );
+                    retry_payloads.push((u.remote_id.clone(), payload));
+                }
+                let mut updated = if retry_payloads.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    self.batch_update_contacts_with_meta(creds, &retry_payloads)
+                        .await?
+                };
+                for (rn, (etag, meta, _)) in refreshed {
+                    if let Some(Ok(entry)) = updated.get_mut(&rn) {
+                        if entry.0.is_none() {
+                            entry.0 = etag;
+                        }
+                        if entry.1.is_none() {
+                            entry.1 = meta;
+                        }
                     }
                 }
-                Ok(result)
+                if conflicts.is_empty() {
+                    Ok(UpdateChunkOutcome::Updated(updated))
+                } else {
+                    Ok(UpdateChunkOutcome::WithConflicts { updated, conflicts })
+                }
             }
             Err(err) => Err(err),
         }
     }
 
     /// Upload a contact photo via `updateContactPhoto` without retrying on HTTP 429,
-    /// returning the local `avatar_hash` on success so Google's JPEG re-encoding does not
-    /// trigger infinite re-upload loops.
+    /// requesting `personFields=metadata` so the updated ETag is preserved.
     async fn update_contact_photo_once(
         &self,
         creds: &ProviderCredentials,
         resource_name: &str,
         jpeg_bytes: &[u8],
         local_avatar_hash: Option<&str>,
-    ) -> Result<Option<String>, SyncError> {
+    ) -> Result<(Option<String>, Option<String>, Option<Value>), SyncError> {
         let token = Self::bearer(creds)?;
-        let url = format!("{}/{resource_name}:updateContactPhoto", self.api_base);
+        let norm_rn = normalize_resource_name(resource_name);
+        let url = format!(
+            "{}/{}:updateContactPhoto",
+            self.api_base,
+            encode_resource_name_path(&norm_rn)
+        );
         let body = json!({
             "photoBytes": BASE64_STANDARD.encode(jpeg_bytes),
+            "personFields": "metadata",
         });
         let resp = self
             .client
@@ -1407,7 +1683,11 @@ impl GoogleConnector {
         if !resp.status().is_success() {
             return Err(format_google_http_error("updateContactPhoto", resp).await);
         }
-        Ok(local_avatar_hash.map(str::to_owned))
+        let json_body: Value = resp.json().await.unwrap_or(Value::Null);
+        let person = json_body.get("person");
+        let fresh_etag = person.and_then(extract_google_person_etag);
+        let fresh_meta = person.and_then(sanitize_google_contact_metadata);
+        Ok((local_avatar_hash.map(str::to_owned), fresh_etag, fresh_meta))
     }
 
     async fn upload_changed_photos_for_results(
@@ -1426,7 +1706,12 @@ impl GoogleConnector {
             let existing_av_hash = item
                 .existing_link
                 .and_then(|l| l.last_synced_avatar_hash.as_deref());
-            if item.contact.avatar_hash.as_deref() == existing_av_hash {
+            let existing_pushed_hash = item
+                .existing_link
+                .and_then(|l| l.last_pushed_photo_hash.as_deref());
+            if item.contact.avatar_hash.as_deref() == existing_av_hash
+                || item.contact.avatar_hash.as_deref() == existing_pushed_hash
+            {
                 continue;
             }
             if photo_rate_limited || uploaded >= GOOGLE_MAX_PHOTOS_PER_SYNC {
@@ -1436,6 +1721,9 @@ impl GoogleConnector {
             let Some(Some(Ok(res))) = results.get_mut(idx) else {
                 continue;
             };
+            if res.conflict || res.skipped {
+                continue;
+            }
             match self
                 .update_contact_photo_once(
                     creds,
@@ -1445,8 +1733,15 @@ impl GoogleConnector {
                 )
                 .await
             {
-                Ok(new_hash) => {
+                Ok((new_hash, fresh_etag, fresh_meta)) => {
                     res.synced_avatar_hash = new_hash;
+                    if let Some(et) = fresh_etag {
+                        res.etag = Some(et);
+                    }
+                    if let Some(m) = fresh_meta {
+                        res.metadata
+                            .insert(GOOGLE_METADATA_KEY.to_owned(), m.to_string());
+                    }
                     uploaded += 1;
                 }
                 Err(SyncError::Http(msg)) if msg.contains("HTTP 429") => {
@@ -1475,40 +1770,85 @@ impl GoogleConnector {
     fn record_update_chunk_results(
         chunk: &[PendingGoogleUpdate],
         items: &[PushBatchItem<'_>],
-        outcome: Result<GoogleEtagMetaMap, SyncError>,
+        outcome: Result<UpdateChunkOutcome, SyncError>,
         results: &mut [Option<Result<PushResult, SyncError>>],
     ) {
         match outcome {
-            Ok(updated_map) => {
+            Ok(chunk_outcome) => {
+                let (updated_map, conflicts) = match chunk_outcome {
+                    UpdateChunkOutcome::Updated(map) => (map, BTreeMap::new()),
+                    UpdateChunkOutcome::WithConflicts { updated, conflicts } => {
+                        (updated, conflicts)
+                    }
+                };
                 for u in chunk {
-                    let (etag, meta) = updated_map
-                        .get(&u.remote_id)
-                        .cloned()
-                        .unwrap_or_else(|| (u.etag.clone(), u.metadata.clone()));
-                    let final_etag = etag.or_else(|| u.etag.clone());
-                    let final_meta = meta.or_else(|| u.metadata.clone());
-                    let meta_map = metadata_map_from_google_meta(final_meta.as_ref());
                     let all_indices =
                         std::iter::once(u.primary_idx).chain(u.dup_indices.iter().copied());
-                    for idx in all_indices {
-                        let av_hash = items[idx]
-                            .existing_link
-                            .and_then(|l| l.last_synced_avatar_hash.clone());
-                        results[idx] = Some(Ok(PushResult {
-                            remote_id: u.remote_id.clone(),
-                            etag: final_etag.clone(),
-                            raw_vcard: None,
-                            conflict: false,
-                            synced_avatar_hash: av_hash,
-                            skipped: false,
-                            skip_reason: None,
-                            metadata: meta_map.clone(),
-                        }));
+                    if let Some(fresh_etag) = conflicts.get(&u.remote_id) {
+                        for idx in all_indices {
+                            results[idx] = Some(Ok(PushResult {
+                                remote_id: u.remote_id.clone(),
+                                etag: fresh_etag.clone().or_else(|| u.etag.clone()),
+                                raw_vcard: None,
+                                conflict: true,
+                                synced_avatar_hash: None,
+                                skipped: false,
+                                skip_reason: None,
+                                metadata: metadata_map_from_google_meta(u.metadata.as_ref()),
+                            }));
+                        }
+                        continue;
+                    }
+                    match updated_map.get(&u.remote_id) {
+                        Some(Ok((etag, meta))) => {
+                            let final_etag = etag.clone().or_else(|| u.etag.clone());
+                            let final_meta = meta.clone().or_else(|| u.metadata.clone());
+                            let meta_map = metadata_map_from_google_meta(final_meta.as_ref());
+                            for idx in all_indices {
+                                let av_hash = items[idx]
+                                    .existing_link
+                                    .and_then(|l| l.last_synced_avatar_hash.clone());
+                                results[idx] = Some(Ok(PushResult {
+                                    remote_id: u.remote_id.clone(),
+                                    etag: final_etag.clone(),
+                                    raw_vcard: None,
+                                    conflict: false,
+                                    synced_avatar_hash: av_hash,
+                                    skipped: false,
+                                    skip_reason: None,
+                                    metadata: meta_map.clone(),
+                                }));
+                            }
+                        }
+                        Some(Err(err_msg)) => {
+                            sync_log_error(&format!(
+                                "Google batchUpdateContacts item failed ({}): {err_msg}",
+                                u.remote_id
+                            ));
+                            for idx in all_indices {
+                                results[idx] = Some(Err(SyncError::Http(err_msg.clone())));
+                            }
+                        }
+                        None => {
+                            let err_msg = format!(
+                                "Google batchUpdateContacts omitted result for {}",
+                                u.remote_id
+                            );
+                            sync_log_error(&err_msg);
+                            for idx in all_indices {
+                                results[idx] = Some(Err(SyncError::Http(err_msg.clone())));
+                            }
+                        }
                     }
                 }
             }
             Err(err) => {
+                let is_auth = matches!(&err, SyncError::Auth(_));
                 let err_msg = err.to_string();
+                let auth_msg = match err {
+                    SyncError::Auth(m) => Some(m),
+                    _ => None,
+                };
                 sync_log_error(&format!(
                     "Google batchUpdateContacts chunk failed (size={}): {err_msg}",
                     chunk.len()
@@ -1517,7 +1857,11 @@ impl GoogleConnector {
                     let all_indices =
                         std::iter::once(u.primary_idx).chain(u.dup_indices.iter().copied());
                     for idx in all_indices {
-                        results[idx] = Some(Err(SyncError::Http(err_msg.clone())));
+                        results[idx] = Some(Err(if is_auth {
+                            SyncError::Auth(auth_msg.clone().unwrap_or_else(|| err_msg.clone()))
+                        } else {
+                            SyncError::Http(err_msg.clone())
+                        }));
                     }
                 }
             }
@@ -1538,37 +1882,50 @@ impl GoogleConnector {
                 .collect();
             match self.batch_create_contacts_with_meta(creds, &payloads).await {
                 Ok(created) => {
-                    for (c, maybe_person) in chunk
+                    for (c, entry) in chunk
                         .iter()
                         .zip(created.into_iter().map(Some).chain(std::iter::repeat(None)))
                     {
-                        if let Some((rn, etag, meta)) = maybe_person {
-                            results[c.idx] = Some(Ok(PushResult {
-                                remote_id: rn,
-                                etag,
-                                raw_vcard: None,
-                                conflict: false,
-                                synced_avatar_hash: None,
-                                skipped: false,
-                                skip_reason: None,
-                                metadata: metadata_map_from_google_meta(meta.as_ref()),
-                            }));
-                        } else {
-                            results[c.idx] = Some(Err(SyncError::Http(
-                                "Google batchCreateContacts returned fewer entries than requested"
-                                    .to_owned(),
-                            )));
+                        match entry {
+                            Some(Ok((rn, etag, meta))) => {
+                                results[c.idx] = Some(Ok(PushResult {
+                                    remote_id: rn,
+                                    etag,
+                                    raw_vcard: None,
+                                    conflict: false,
+                                    synced_avatar_hash: None,
+                                    skipped: false,
+                                    skip_reason: None,
+                                    metadata: metadata_map_from_google_meta(meta.as_ref()),
+                                }));
+                            }
+                            Some(Err(err_msg)) => {
+                                results[c.idx] = Some(Err(SyncError::Http(err_msg)));
+                            }
+                            None => {
+                                results[c.idx] = Some(Err(SyncError::Http(
+                                    "Google batchCreateContacts returned fewer entries than requested"
+                                        .to_owned(),
+                                )));
+                            }
                         }
                     }
                 }
                 Err(err) => {
+                    let auth_msg = match &err {
+                        SyncError::Auth(m) => Some(m.clone()),
+                        _ => None,
+                    };
                     let err_msg = err.to_string();
                     sync_log_error(&format!(
                         "Google batchCreateContacts chunk failed (size={}): {err_msg}",
                         chunk.len()
                     ));
                     for c in chunk {
-                        results[c.idx] = Some(Err(SyncError::Http(err_msg.clone())));
+                        results[c.idx] = Some(Err(match &auth_msg {
+                            Some(m) => SyncError::Auth(m.clone()),
+                            None => SyncError::Http(err_msg.clone()),
+                        }));
                     }
                 }
             }
@@ -1602,16 +1959,26 @@ impl ProviderClient for GoogleConnector {
                 .map(|l| l.remote_id.clone())
                 .filter(|id| !id.trim().is_empty())
                 .or_else(|| find_existing_google_match(contact, existing_remote));
+            let matched_rn = if matched_rn.is_none()
+                && existing_remote.is_empty()
+                && let Ok(token) = Self::bearer(creds)
+            {
+                self.search_remote_match(token, contact)
+                    .await
+                    .map(|r| r.remote_id)
+            } else {
+                matched_rn
+            };
 
-            let (remote_id, etag, meta) = if let Some(rn) = matched_rn {
+            let (remote_id, mut etag, mut meta) = if let Some(rn) = matched_rn {
                 let norm_rn = normalize_resource_name(&rn);
                 let (mut known_etag, mut known_meta) =
                     stored_meta_from_link_or_remote(&norm_rn, existing_link, existing_remote);
                 if (known_etag.is_none() || known_meta.is_none())
                     && let Ok(token) = Self::bearer(creds)
                 {
-                    let (fetched_etag, fetched_meta) =
-                        self.fetch_person_etag_and_metadata(token, &norm_rn).await;
+                    let (fetched_etag, fetched_meta, _) =
+                        self.fetch_person_snapshot(token, &norm_rn).await;
                     if fetched_etag.is_some() {
                         known_etag = fetched_etag;
                     }
@@ -1633,8 +2000,25 @@ impl ProviderClient for GoogleConnector {
                     Ok(m) => m,
                     Err(SyncError::Http(msg)) if is_stale_etag_error(&msg) => {
                         let token = Self::bearer(creds)?;
-                        let (fresh_etag, fresh_meta) =
-                            self.fetch_person_etag_and_metadata(token, &norm_rn).await;
+                        let (fresh_etag, fresh_meta, snap) =
+                            self.fetch_person_snapshot(token, &norm_rn).await;
+                        if let Some(ref remote_rec) = snap
+                            && crate::hub::remote_matches_baseline(existing_link, remote_rec)
+                                == Some(false)
+                        {
+                            return Ok(PushResult {
+                                remote_id: norm_rn,
+                                etag: fresh_etag.or(known_etag),
+                                raw_vcard: None,
+                                conflict: true,
+                                synced_avatar_hash: None,
+                                skipped: false,
+                                skip_reason: None,
+                                metadata: metadata_map_from_google_meta(
+                                    fresh_meta.as_ref().or(known_meta.as_ref()),
+                                ),
+                            });
+                        }
                         if fresh_etag.is_none() && fresh_meta.is_none() {
                             return Err(SyncError::Http(msg));
                         }
@@ -1653,34 +2037,54 @@ impl ProviderClient for GoogleConnector {
                     }
                     Err(err) => return Err(err),
                 };
-                let (next_etag, next_meta) = map
-                    .get(&norm_rn)
-                    .cloned()
-                    .unwrap_or((known_etag, known_meta));
+                let (next_etag, next_meta) = match map.get(&norm_rn) {
+                    Some(Ok((e, m))) => (e.clone().or(known_etag), m.clone().or(known_meta)),
+                    Some(Err(err_msg)) => return Err(SyncError::Http(err_msg.clone())),
+                    None => {
+                        return Err(SyncError::Http(format!(
+                            "Google batchUpdateContacts omitted result for {norm_rn}"
+                        )));
+                    }
+                };
                 (norm_rn, next_etag, next_meta)
             } else {
                 let payload = canonical_to_google_person_payload(contact, None);
                 let created = self
                     .batch_create_contacts_with_meta(creds, &[payload])
                     .await?;
-                created.into_iter().next().ok_or_else(|| {
-                    SyncError::Http("Google batchCreateContacts returned empty response".to_owned())
-                })?
+                match created.into_iter().next() {
+                    Some(Ok(person)) => person,
+                    Some(Err(err_msg)) => return Err(SyncError::Http(err_msg)),
+                    None => {
+                        return Err(SyncError::Http(
+                            "Google batchCreateContacts returned empty response".to_owned(),
+                        ));
+                    }
+                }
             };
 
             let mut synced_avatar_hash =
                 existing_link.and_then(|l| l.last_synced_avatar_hash.clone());
+            let pushed_photo_hash = existing_link.and_then(|l| l.last_pushed_photo_hash.clone());
             if let Some(photo_bytes) = contact.avatar_bytes.as_deref()
                 && contact.avatar_hash.as_deref() != synced_avatar_hash.as_deref()
+                && contact.avatar_hash.as_deref() != pushed_photo_hash.as_deref()
             {
-                synced_avatar_hash = self
-                    .update_contact_photo(
+                let (new_av, photo_etag, photo_meta) = self
+                    .update_contact_photo_with_meta(
                         creds,
                         &remote_id,
                         photo_bytes,
                         contact.avatar_hash.as_deref(),
                     )
                     .await?;
+                synced_avatar_hash = new_av;
+                if photo_etag.is_some() {
+                    etag = photo_etag;
+                }
+                if photo_meta.is_some() {
+                    meta = photo_meta;
+                }
             }
 
             Ok(PushResult {
@@ -1706,7 +2110,32 @@ impl ProviderClient for GoogleConnector {
             if items.is_empty() {
                 return Vec::new();
             }
-            let (mut updates, creates) = Self::partition_batch_items(items, existing_remote);
+            let (mut updates, mut creates) = Self::partition_batch_items(items, existing_remote);
+            if existing_remote.is_empty()
+                && !creates.is_empty()
+                && let Ok(token) = Self::bearer(creds)
+            {
+                let mut still_creating = Vec::new();
+                for c in creates {
+                    if let Some(found) = self.search_remote_match(token, items[c.idx].contact).await
+                    {
+                        let norm_rn = normalize_resource_name(&found.remote_id);
+                        updates.push(PendingGoogleUpdate {
+                            primary_idx: c.idx,
+                            dup_indices: Vec::new(),
+                            remote_id: norm_rn,
+                            etag: found.etag,
+                            metadata: found
+                                .metadata
+                                .get(GOOGLE_METADATA_KEY)
+                                .and_then(|raw| parse_stored_google_metadata(raw)),
+                        });
+                    } else {
+                        still_creating.push(c);
+                    }
+                }
+                creates = still_creating;
+            }
             sync_log_info(&format!(
                 "Google push_batch starting (items={}, updates={}, creates={})",
                 items.len(),
@@ -1760,7 +2189,7 @@ impl ProviderClient for GoogleConnector {
         creds: &'a ProviderCredentials,
         remote_id: &'a str,
     ) -> BoxFuture<'a, Result<bool, SyncError>> {
-        let rid = remote_id.to_owned();
+        let rid = encode_resource_name_path(remote_id);
         Box::pin(async move {
             let token = Self::bearer(creds)?;
             let url = format!("{}/{rid}", self.api_base);
@@ -1791,7 +2220,54 @@ impl ProviderClient for GoogleConnector {
         let members = member_remote_ids.to_vec();
         Box::pin(async move {
             let token = Self::bearer(creds)?;
+            let mut current_members: HashSet<String> = HashSet::new();
             let resource_name = if let Some(rn) = existing_owned.filter(|s| !s.is_empty()) {
+                let get_url = format!("{}/{}", self.api_base, encode_resource_name_path(&rn));
+                if let Ok(resp) = self
+                    .send_with_backoff(|| {
+                        self.client
+                            .get(&get_url)
+                            .bearer_auth(token)
+                            .query(&[("maxMembers", "10000")])
+                    })
+                    .await
+                    && resp.status().is_success()
+                    && let Ok(existing_group) = resp.json::<Value>().await
+                {
+                    if let Some(arr) = existing_group
+                        .get("memberResourceNames")
+                        .and_then(Value::as_array)
+                    {
+                        for m in arr.iter().filter_map(Value::as_str) {
+                            current_members.insert(normalize_resource_name(m));
+                        }
+                    }
+                    let remote_name = existing_group
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !remote_name.is_empty() && remote_name != name_owned.trim() {
+                        let mut updated_group = existing_group.clone();
+                        if let Some(obj) = updated_group.as_object_mut() {
+                            obj.insert("name".to_owned(), json!(name_owned));
+                        }
+                        let body = json!({
+                            "contactGroup": updated_group,
+                            "updateGroupFields": "name",
+                        });
+                        let put_resp = self
+                            .send_with_backoff(|| {
+                                self.client.put(&get_url).bearer_auth(token).json(&body)
+                            })
+                            .await?;
+                        if !put_resp.status().is_success() {
+                            return Err(
+                                format_google_http_error("update contactGroup", put_resp).await
+                            );
+                        }
+                    }
+                }
                 rn
             } else {
                 let url = format!("{}/contactGroups", self.api_base);
@@ -1814,12 +2290,38 @@ impl ProviderClient for GoogleConnector {
                 };
                 rn.to_owned()
             };
-            if !members.is_empty() {
-                let url = format!("{}/{resource_name}/members:modify", self.api_base);
-                let body = json!({ "resourceNamesToAdd": members });
-                let _ = self
+
+            let desired: HashSet<String> =
+                members.iter().map(|m| normalize_resource_name(m)).collect();
+            let to_add: Vec<String> = desired
+                .iter()
+                .filter(|m| !current_members.contains(*m))
+                .cloned()
+                .collect();
+            let to_remove: Vec<String> = current_members
+                .iter()
+                .filter(|m| !desired.contains(*m))
+                .cloned()
+                .collect();
+            let encoded_rn = encode_resource_name_path(&resource_name);
+            let url = format!("{}/{encoded_rn}/members:modify", self.api_base);
+            for chunk in to_add.chunks(GOOGLE_MAX_GROUP_MEMBERS_CHUNK) {
+                let body = json!({ "resourceNamesToAdd": chunk });
+                let resp = self
                     .send_with_backoff(|| self.client.post(&url).bearer_auth(token).json(&body))
-                    .await;
+                    .await?;
+                if !resp.status().is_success() {
+                    return Err(format_google_http_error("members:modify (add)", resp).await);
+                }
+            }
+            for chunk in to_remove.chunks(GOOGLE_MAX_GROUP_MEMBERS_CHUNK) {
+                let body = json!({ "resourceNamesToRemove": chunk });
+                let resp = self
+                    .send_with_backoff(|| self.client.post(&url).bearer_auth(token).json(&body))
+                    .await?;
+                if !resp.status().is_success() {
+                    return Err(format_google_http_error("members:modify (remove)", resp).await);
+                }
             }
             Ok(Some(resource_name))
         })

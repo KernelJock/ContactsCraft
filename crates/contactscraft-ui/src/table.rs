@@ -1331,6 +1331,22 @@ fn is_inline_editable(col: ColumnId) -> bool {
     )
 }
 
+fn rebuild_address_formatted(addr: &mut AddressEntry) {
+    let parts: Vec<&str> = [
+        addr.street.as_deref(),
+        addr.city.as_deref(),
+        addr.state.as_deref(),
+        addr.zip.as_deref(),
+        addr.country.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .collect();
+    addr.formatted = (!parts.is_empty()).then(|| parts.join(", "));
+}
+
 fn apply_inline_edit(
     contact: &CanonicalContact,
     col: ColumnId,
@@ -1390,6 +1406,7 @@ fn apply_inline_edit(
         ColumnId::City => {
             if let Some(first) = next.addresses.first_mut() {
                 first.city = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                rebuild_address_formatted(first);
             } else if !trimmed.is_empty() {
                 next.addresses.push(AddressEntry {
                     label: "Work".to_owned(),
@@ -1405,6 +1422,7 @@ fn apply_inline_edit(
         ColumnId::Region => {
             if let Some(first) = next.addresses.first_mut() {
                 first.state = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                rebuild_address_formatted(first);
             } else if !trimmed.is_empty() {
                 next.addresses.push(AddressEntry {
                     label: "Work".to_owned(),
@@ -1420,6 +1438,7 @@ fn apply_inline_edit(
         ColumnId::Country => {
             if let Some(first) = next.addresses.first_mut() {
                 first.country = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                rebuild_address_formatted(first);
             } else if !trimmed.is_empty() {
                 next.addresses.push(AddressEntry {
                     label: "Work".to_owned(),
@@ -1433,10 +1452,18 @@ fn apply_inline_edit(
             }
         }
         ColumnId::Address => {
-            if let Some(first) = next.addresses.first_mut() {
-                first.street = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-                first.formatted = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-            } else if !trimmed.is_empty() {
+            if trimmed.is_empty() {
+                if !next.addresses.is_empty() {
+                    next.addresses.remove(0);
+                }
+            } else if let Some(first) = next.addresses.first_mut() {
+                first.street = Some(trimmed.to_owned());
+                first.city = None;
+                first.state = None;
+                first.zip = None;
+                first.country = None;
+                first.formatted = Some(trimmed.to_owned());
+            } else {
                 next.addresses.push(AddressEntry {
                     label: "Work".to_owned(),
                     street: Some(trimmed.to_owned()),
@@ -1683,10 +1710,12 @@ fn render_cell(
             if pressed_escape {
                 state.inline_edit = None;
             } else if pressed_enter || te.lost_focus() {
-                let updated = apply_inline_edit(contact, col, &edit.value, state.name_format);
-                out.commands.push(Command::UpdateContact {
-                    contact: Box::new(updated),
-                });
+                if edit.value.trim() != edit.original_value.trim() {
+                    let updated = apply_inline_edit(contact, col, &edit.value, state.name_format);
+                    out.commands.push(Command::UpdateContact {
+                        contact: Box::new(updated),
+                    });
+                }
                 state.inline_edit = None;
             }
         }
@@ -1806,13 +1835,20 @@ fn render_cell(
 
     if !action_clicked {
         if interact.double_clicked() && is_inline_editable(col) {
-            state.inline_edit = Some(InlineEditState {
-                contact_id: contact.id,
-                column: col,
-                value: val.to_owned(),
-                focus_requested: true,
-            });
-            out.close_inspector = true;
+            if col == ColumnId::Notes && contact.notes.as_deref().is_some_and(|n| n.contains('\n'))
+            {
+                state.focused_contact_id = Some(contact.id);
+                out.open_inspector = Some(ContactDraft::from_contact(contact));
+            } else {
+                state.inline_edit = Some(InlineEditState {
+                    contact_id: contact.id,
+                    column: col,
+                    value: val.to_owned(),
+                    original_value: val.to_owned(),
+                    focus_requested: true,
+                });
+                out.close_inspector = true;
+            }
         } else if interact.clicked() {
             state.focused_contact_id = Some(contact.id);
             out.open_inspector = Some(ContactDraft::from_contact(contact));
@@ -2181,4 +2217,53 @@ fn format_phone_display(raw: &str) -> String {
         return format!("+1 ({}) {}-{}", &rest[0..3], &rest[3..6], &rest[6..10]);
     }
     trimmed.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_edit_city_rebuilds_formatted_and_address_clears_structured_parts() {
+        let base = CanonicalContact {
+            id: Uuid::new_v4(),
+            first_name: "Ada".to_owned(),
+            addresses: vec![AddressEntry {
+                label: "Work".to_owned(),
+                street: Some("123 Main".to_owned()),
+                city: Some("Austin".to_owned()),
+                state: Some("TX".to_owned()),
+                zip: Some("78701".to_owned()),
+                country: Some("USA".to_owned()),
+                formatted: Some("123 Main, Austin, TX, 78701, USA".to_owned()),
+            }],
+            ..CanonicalContact::default()
+        };
+
+        let city_edited = apply_inline_edit(&base, ColumnId::City, "Dallas", NameFormat::FirstLast);
+        assert_eq!(city_edited.addresses[0].city.as_deref(), Some("Dallas"));
+        assert_eq!(
+            city_edited.addresses[0].formatted.as_deref(),
+            Some("123 Main, Dallas, TX, 78701, USA")
+        );
+
+        let addr_edited = apply_inline_edit(
+            &base,
+            ColumnId::Address,
+            "456 Oak Ave, Denver, CO",
+            NameFormat::FirstLast,
+        );
+        assert_eq!(
+            addr_edited.addresses[0].street.as_deref(),
+            Some("456 Oak Ave, Denver, CO")
+        );
+        assert!(addr_edited.addresses[0].city.is_none());
+        assert!(addr_edited.addresses[0].state.is_none());
+        assert!(addr_edited.addresses[0].zip.is_none());
+        assert!(addr_edited.addresses[0].country.is_none());
+        assert_eq!(
+            addr_edited.addresses[0].formatted.as_deref(),
+            Some("456 Oak Ave, Denver, CO")
+        );
+    }
 }

@@ -346,4 +346,12 @@ fn error_classification_unwraps_wrapped_underlying_text() {
         classify_macos_save_error_with_text("OtherDomain", 42, "unrelated failure for id 205123"),
         MacOsSaveErrorKind::Other
     );
+    assert_eq!(
+        classify_macos_save_error_with_text("OtherDomain", 42, "Error Domain=OtherDomain Code=205"),
+        MacOsSaveErrorKind::Other
+    );
+    assert_eq!(
+        classify_macos_save_error_with_text("OtherDomain", 42, "Error Domain=OtherDomain Code=206"),
+        MacOsSaveErrorKind::Other
+    );
 }

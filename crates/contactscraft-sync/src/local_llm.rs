@@ -93,6 +93,7 @@ pub fn build_local_llm_http_client() -> Result<reqwest::Client, SyncError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
         .timeout(Duration::from_secs(COMPLETION_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("ContactsCraft/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| SyncError::Http(format!("failed building local LLM HTTP client: {e}")))

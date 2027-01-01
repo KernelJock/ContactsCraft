@@ -233,6 +233,13 @@ fn build_multiget_body(hrefs: &[String]) -> String {
     )
 }
 
+fn canonical_carddav_remote_id(url_or_href: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(url_or_href) {
+        return parsed.path().to_owned();
+    }
+    url_or_href.to_owned()
+}
+
 fn resolve_against(base: &str, href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") {
         return href.to_owned();
@@ -375,6 +382,69 @@ pub(crate) fn validate_carddav_transport_url(raw: &str) -> Result<(), SyncError>
     }
 }
 
+fn same_host_or_subdomain(base_host: &str, candidate_host: &str) -> bool {
+    if base_host.eq_ignore_ascii_case(candidate_host) {
+        return true;
+    }
+    // Allow partition hosts such as `p123-contacts.icloud.com` for `contacts.icloud.com`.
+    let base_parts: Vec<&str> = base_host.split('.').collect();
+    if base_parts.len() >= 2 {
+        let root_domain = base_parts[base_parts.len() - 2..].join(".");
+        let suffix = format!(".{root_domain}");
+        return candidate_host
+            .to_ascii_lowercase()
+            .ends_with(&suffix.to_ascii_lowercase());
+    }
+    false
+}
+
+fn validate_carddav_target_url(base_url: &str, candidate: &str) -> Result<(), SyncError> {
+    validate_carddav_transport_url(candidate)?;
+    let Ok(base_parsed) = url::Url::parse(base_url) else {
+        return Ok(());
+    };
+    let cand_parsed = url::Url::parse(candidate)
+        .map_err(|e| SyncError::Auth(format!("invalid CardDAV target URL: {e}")))?;
+    if let (Some(bh), Some(ch)) = (base_parsed.host_str(), cand_parsed.host_str())
+        && !same_host_or_subdomain(bh, ch)
+    {
+        return Err(SyncError::Auth(format!(
+            "refusing cross-origin CardDAV request to '{ch}' (expected host matching '{bh}')"
+        )));
+    }
+    Ok(())
+}
+
+fn encode_carddav_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn strip_vcf_suffix(name: &str) -> &str {
+    name.strip_suffix(".vcf")
+        .or_else(|| name.strip_suffix(".VCF"))
+        .or_else(|| {
+            if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".vcf") {
+                Some(&name[..name.len() - 4])
+            } else {
+                None
+            }
+        })
+        .unwrap_or(name)
+}
+
+fn has_vcf_suffix(href: &str) -> bool {
+    href.len() >= 4 && href[href.len() - 4..].eq_ignore_ascii_case(".vcf")
+}
+
 /// Pure-Rust generic RFC 6352 CardDAV connector parameterized by [`CardDavPreset`].
 #[derive(Clone)]
 pub struct GenericCardDavConnector {
@@ -382,6 +452,7 @@ pub struct GenericCardDavConnector {
     preset: CardDavPreset,
     base_url: String,
     addressbook_url: Arc<RwLock<Option<String>>>,
+    discovery_lock: Arc<tokio::sync::Mutex<()>>,
     is_read_only: Arc<RwLock<bool>>,
     retry_base_ms: u64,
 }
@@ -401,6 +472,7 @@ impl GenericCardDavConnector {
             preset,
             base_url: base_url.trim_end_matches('/').to_owned(),
             addressbook_url: Arc::new(RwLock::new(None)),
+            discovery_lock: Arc::new(tokio::sync::Mutex::new(())),
             is_read_only: Arc::new(RwLock::new(false)),
             retry_base_ms: 150,
         }
@@ -552,6 +624,7 @@ impl GenericCardDavConnector {
         let (username, password) = self.basic_auth(creds)?;
         let (root_final_url, principal_href) = self.discover_principal(username, password).await?;
         let principal_url = resolve_against(&root_final_url, &principal_href);
+        validate_carddav_target_url(&root_final_url, &principal_url)?;
 
         let (principal_final_url, principal_xml) = self
             .propfind(&principal_url, username, password, "0", PROPFIND_HOME_BODY)
@@ -559,6 +632,7 @@ impl GenericCardDavConnector {
         let home_href = extract_addressbook_home_href(&principal_xml)?
             .ok_or_else(|| SyncError::Http("missing addressbook-home-set".to_owned()))?;
         let home_url = resolve_against(&principal_final_url, &home_href);
+        validate_carddav_target_url(&principal_final_url, &home_url)?;
 
         let (home_final_url, books_xml) = self
             .propfind(&home_url, username, password, "1", PROPFIND_BOOKS_BODY)
@@ -573,6 +647,7 @@ impl GenericCardDavConnector {
         let resolved = resolve_against(&home_final_url, &book.href)
             .trim_end_matches('/')
             .to_owned();
+        validate_carddav_target_url(&home_final_url, &resolved)?;
         *self.addressbook_url.write().await = Some(resolved.clone());
         *self.is_read_only.write().await = book.read_only;
         Ok(resolved)
@@ -582,6 +657,11 @@ impl GenericCardDavConnector {
         &self,
         creds: &ProviderCredentials,
     ) -> Result<String, SyncError> {
+        if let Some(url) = self.addressbook_url.read().await.clone() {
+            validate_carddav_transport_url(&url)?;
+            return Ok(url);
+        }
+        let _guard = self.discovery_lock.lock().await;
         if let Some(url) = self.addressbook_url.read().await.clone() {
             validate_carddav_transport_url(&url)?;
             return Ok(url);
@@ -638,18 +718,27 @@ impl GenericCardDavConnector {
         }
     }
 
-    async fn fetch_etag(&self, url: &str, username: &str, password: &str) -> Option<String> {
-        let resp = self
+    async fn fetch_remote_resource(
+        &self,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> (Option<String>, Option<String>) {
+        let Ok(resp) = self
             .client
             .get(url)
             .basic_auth(username, Some(password))
             .send()
             .await
-            .ok()?;
+        else {
+            return (None, None);
+        };
         if !resp.status().is_success() {
-            return None;
+            return (None, None);
         }
-        extract_etag_header(resp.headers())
+        let etag = extract_etag_header(resp.headers());
+        let body = resp.text().await.ok().filter(|s| !s.trim().is_empty());
+        (etag, body)
     }
 
     async fn fetch_multistatus(
@@ -727,21 +816,21 @@ impl GenericCardDavConnector {
         let mut resources = multistatus.resources;
         let missing_hrefs: Vec<String> = resources
             .iter()
-            .filter(|r| r.address_data.is_none() && !r.is_addressbook && r.href.ends_with(".vcf"))
+            .filter(|r| r.address_data.is_none() && !r.is_addressbook && has_vcf_suffix(&r.href))
             .map(|r| r.href.clone())
             .collect();
-        if !missing_hrefs.is_empty()
-            && let Ok((mg_status, mg_bytes)) = self
-                .send_report(
-                    &book_url,
-                    username,
-                    password,
-                    build_multiget_body(&missing_hrefs),
-                )
-                .await
-            && (200..300).contains(&mg_status)
-            && let Ok(mg) = parse_carddav_multistatus_full(&mg_bytes)
-        {
+        const MULTIGET_CHUNK_SIZE: usize = 50;
+        for chunk in missing_hrefs.chunks(MULTIGET_CHUNK_SIZE) {
+            let (mg_status, mg_bytes) = self
+                .send_report(&book_url, username, password, build_multiget_body(chunk))
+                .await?;
+            if !(200..300).contains(&mg_status) {
+                return Err(SyncError::Http(format!(
+                    "{} addressbook-multiget REPORT failed with HTTP {mg_status}",
+                    self.label()
+                )));
+            }
+            let mg = parse_carddav_multistatus_full(&mg_bytes)?;
             for fetched in mg.resources {
                 if let Some(slot) = resources.iter_mut().find(|r| r.href == fetched.href) {
                     if slot.address_data.is_none() {
@@ -763,17 +852,30 @@ impl GenericCardDavConnector {
             let Some(vcard_text) = res.address_data else {
                 continue;
             };
-            let entries = parse_vcard_entries(&vcard_text)?;
+            let Ok(entries) = parse_vcard_entries(&vcard_text) else {
+                crate::log::sync_log_warn(&format!(
+                    "{} skipping malformed vCard at {}",
+                    self.label(),
+                    res.href
+                ));
+                continue;
+            };
             for entry in entries {
+                let canonical_id = canonical_carddav_remote_id(&res.href);
                 match entry {
                     ParsedVcardEntry::Contact(c) => {
-                        records.push(parsed_to_remote(provider, *c, &res.href, res.etag.clone()));
+                        records.push(parsed_to_remote(
+                            provider,
+                            *c,
+                            &canonical_id,
+                            res.etag.clone(),
+                        ));
                     }
                     ParsedVcardEntry::Group(g)
                         if self.preset.group_mode() == CardDavGroupMode::VCardGroup =>
                     {
                         groups.push(RemoteGroupRecord {
-                            remote_id: res.href.clone(),
+                            remote_id: canonical_id,
                             name: g.name,
                             member_remote_ids: g.member_uids,
                         });
@@ -791,7 +893,11 @@ impl GenericCardDavConnector {
         };
         Ok(PullResult {
             records,
-            deleted_remote_ids: multistatus.deleted_hrefs,
+            deleted_remote_ids: multistatus
+                .deleted_hrefs
+                .into_iter()
+                .map(|h| canonical_carddav_remote_id(&h))
+                .collect(),
             next_sync_token,
             groups,
         })
@@ -806,7 +912,7 @@ impl GenericCardDavConnector {
             .map(|l| l.remote_id.as_str())
             .filter(|s| !s.trim().is_empty())
             .and_then(|rid| rid.rsplit('/').next())
-            .map(|name| name.trim_end_matches(".vcf"));
+            .map(strip_vcf_suffix);
         if self.preset.requires_icloud_uuid_normalization() {
             return normalize_icloud_uid(raw_uid);
         }
@@ -814,6 +920,81 @@ impl GenericCardDavConnector {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| contact.id.to_string())
+    }
+
+    async fn handle_put_412(
+        &self,
+        target_url: &str,
+        username: &str,
+        password: &str,
+        vcard: String,
+        existing_link: Option<&ProviderLink>,
+        synced_avatar_hash: Option<String>,
+    ) -> Result<PushResult, SyncError> {
+        let prev_etag = existing_link.and_then(|l| l.etag.clone());
+        let remote_id = canonical_carddav_remote_id(target_url);
+        let (fresh_etag, remote_body) = self
+            .fetch_remote_resource(target_url, username, password)
+            .await;
+        if let Some(body_text) = remote_body.as_deref()
+            && let Ok(entries) = parse_vcard_entries(body_text)
+            && let Some(parsed) = entries.into_iter().find_map(|e| match e {
+                ParsedVcardEntry::Contact(c) => Some(*c),
+                ParsedVcardEntry::Group(_) => None,
+            })
+        {
+            let remote_rec = parsed_to_remote(
+                self.preset.provider_kind(),
+                parsed,
+                &remote_id,
+                fresh_etag.clone(),
+            );
+            if crate::hub::remote_matches_baseline(existing_link, &remote_rec) == Some(false) {
+                return Ok(PushResult {
+                    remote_id,
+                    etag: fresh_etag.or(prev_etag),
+                    raw_vcard: Some(body_text.to_owned()),
+                    conflict: true,
+                    synced_avatar_hash: None,
+                    skipped: false,
+                    skip_reason: None,
+                    metadata: BTreeMap::new(),
+                });
+            }
+        }
+        if let Some(etag) = fresh_etag {
+            let (retry_status, retry_etag) = self
+                .send_put(target_url, username, password, &vcard, false, Some(&etag))
+                .await?;
+            if (200..300).contains(&retry_status) {
+                return Ok(PushResult {
+                    remote_id,
+                    etag: retry_etag.or(Some(etag)),
+                    raw_vcard: Some(vcard),
+                    conflict: false,
+                    synced_avatar_hash,
+                    skipped: false,
+                    skip_reason: None,
+                    metadata: BTreeMap::new(),
+                });
+            }
+            if retry_status != 412 {
+                return Err(SyncError::Http(format!(
+                    "{} PUT retry after 412 failed with HTTP {retry_status}",
+                    self.label()
+                )));
+            }
+        }
+        Ok(PushResult {
+            remote_id,
+            etag: prev_etag,
+            raw_vcard: remote_body.or(Some(vcard)),
+            conflict: true,
+            synced_avatar_hash: None,
+            skipped: false,
+            skip_reason: None,
+            metadata: BTreeMap::new(),
+        })
     }
 
     /// Push a canonical contact as vCard 3.0 with `<= 135 KB` JPEG photo.
@@ -834,17 +1015,21 @@ impl GenericCardDavConnector {
             Some(rid) if rid.contains('/') || rid.starts_with("http") => {
                 self.resolve_url(Some(&book_url), rid)
             }
-            Some(rid) => format!("{book_url}/{}.vcf", rid.trim_end_matches(".vcf")),
+            Some(rid) => format!(
+                "{book_url}/{}.vcf",
+                encode_carddav_segment(strip_vcf_suffix(rid))
+            ),
             None => format!(
                 "{book_url}/{}.vcf",
-                self.resolve_contact_uid(contact, existing_link)
+                encode_carddav_segment(&self.resolve_contact_uid(contact, existing_link))
             ),
         };
+        validate_carddav_target_url(&book_url, &target_url)?;
         let prev_etag = existing_link.and_then(|l| l.etag.clone());
 
         if *self.is_read_only.read().await {
             return Ok(PushResult {
-                remote_id: target_url,
+                remote_id: canonical_carddav_remote_id(&target_url),
                 etag: prev_etag,
                 raw_vcard: None,
                 conflict: false,
@@ -872,9 +1057,33 @@ impl GenericCardDavConnector {
         let mut vcard = serialize_contact_vcard(&parsed, VcardVersion::V3_0);
         let mut photo_ok = false;
         if let Some(photo_bytes) = contact.avatar_bytes.as_deref() {
-            if let Ok(shrunk) = prepare_icloud_photo_jpeg(photo_bytes) {
-                vcard = embed_vcard_photo(&vcard, &shrunk);
-                photo_ok = true;
+            let owned = photo_bytes.to_vec();
+            match tokio::task::spawn_blocking(move || prepare_icloud_photo_jpeg(&owned)).await {
+                Ok(Ok(shrunk)) => {
+                    vcard = embed_vcard_photo(&vcard, &shrunk);
+                    photo_ok = true;
+                }
+                Ok(Err(err)) => {
+                    crate::log::sync_log_warn(&format!(
+                        "{} photo transcode failed: {err}",
+                        self.label()
+                    ));
+                    if existing_link
+                        .and_then(|l| l.last_synced_avatar_hash.as_ref())
+                        .is_some()
+                    {
+                        return Err(SyncError::Io(format!(
+                            "{} refusing to strip remote photo after transcode failure: {err}",
+                            self.label()
+                        )));
+                    }
+                }
+                Err(err) => {
+                    crate::log::sync_log_warn(&format!(
+                        "{} photo transcode task panicked: {err}",
+                        self.label()
+                    ));
+                }
             }
         } else {
             photo_ok = true;
@@ -898,50 +1107,20 @@ impl GenericCardDavConnector {
             .await?;
 
         if status == 412 {
-            if let Some(fresh_etag) = self.fetch_etag(&target_url, username, password).await {
-                let (retry_status, retry_etag) = self
-                    .send_put(
-                        &target_url,
-                        username,
-                        password,
-                        &vcard,
-                        false,
-                        Some(&fresh_etag),
-                    )
-                    .await?;
-                if (200..300).contains(&retry_status) {
-                    return Ok(PushResult {
-                        remote_id: target_url,
-                        etag: retry_etag.or(Some(fresh_etag)),
-                        raw_vcard: Some(vcard),
-                        conflict: false,
-                        synced_avatar_hash,
-                        skipped: false,
-                        skip_reason: None,
-                        metadata: BTreeMap::new(),
-                    });
-                }
-                if retry_status != 412 {
-                    return Err(SyncError::Http(format!(
-                        "{} PUT retry after 412 failed with HTTP {retry_status}",
-                        self.label()
-                    )));
-                }
-            }
-            return Ok(PushResult {
-                remote_id: target_url,
-                etag: prev_etag,
-                raw_vcard: Some(vcard),
-                conflict: true,
-                synced_avatar_hash: None,
-                skipped: false,
-                skip_reason: None,
-                metadata: BTreeMap::new(),
-            });
+            return self
+                .handle_put_412(
+                    &target_url,
+                    username,
+                    password,
+                    vcard,
+                    existing_link,
+                    synced_avatar_hash,
+                )
+                .await;
         }
         if status == 403 {
             return Ok(PushResult {
-                remote_id: target_url,
+                remote_id: canonical_carddav_remote_id(&target_url),
                 etag: prev_etag,
                 raw_vcard: Some(vcard),
                 conflict: false,
@@ -952,7 +1131,7 @@ impl GenericCardDavConnector {
             });
         }
         if status == 404 {
-            let fallback_url = format!("{book_url}/{canonical_uid}.vcf");
+            let fallback_url = format!("{book_url}/{}.vcf", encode_carddav_segment(&canonical_uid));
             let (retry_status, retry_etag) = self
                 .send_put(&fallback_url, username, password, &vcard, true, None)
                 .await?;
@@ -963,7 +1142,7 @@ impl GenericCardDavConnector {
                 )));
             }
             return Ok(PushResult {
-                remote_id: fallback_url,
+                remote_id: canonical_carddav_remote_id(&fallback_url),
                 etag: retry_etag.or(prev_etag),
                 raw_vcard: Some(vcard),
                 conflict: false,
@@ -981,7 +1160,7 @@ impl GenericCardDavConnector {
         }
 
         Ok(PushResult {
-            remote_id: target_url,
+            remote_id: canonical_carddav_remote_id(&target_url),
             etag: resp_etag.or(prev_etag),
             raw_vcard: Some(vcard),
             conflict: false,
@@ -1053,7 +1232,7 @@ impl GenericCardDavConnector {
         let (username, password) = self.basic_auth(creds)?;
         let book_url = self.ensure_addressbook_url(creds).await?;
         let canonical_uid = normalize_icloud_uid(Some(group_uid));
-        let url = format!("{book_url}/{canonical_uid}.vcf");
+        let url = format!("{book_url}/{}.vcf", encode_carddav_segment(&canonical_uid));
         let vcard = serialize_group_vcard(&canonical_uid, name, member_uids);
         let resp = self
             .client
@@ -1071,7 +1250,7 @@ impl GenericCardDavConnector {
                 resp.status().as_u16()
             )));
         }
-        Ok(Some(url))
+        Ok(Some(canonical_carddav_remote_id(&url)))
     }
 
     /// Delete a contact or group vCard from CardDAV, optionally guarding with `If-Match`.
@@ -1092,13 +1271,10 @@ impl GenericCardDavConnector {
         } else if trimmed.starts_with('/') {
             self.resolve_url(Some(&book_url), trimmed)
         } else {
-            let name = if trimmed.to_ascii_lowercase().ends_with(".vcf") {
-                trimmed.to_owned()
-            } else {
-                format!("{trimmed}.vcf")
-            };
-            format!("{book_url}/{name}")
+            let encoded = encode_carddav_segment(strip_vcf_suffix(trimmed));
+            format!("{book_url}/{encoded}.vcf")
         };
+        validate_carddav_target_url(&book_url, &url)?;
         let retries = self.preset.transient_5xx_retries();
         let mut attempt = 0u32;
         loop {
@@ -1196,7 +1372,7 @@ impl ProviderClient for GenericCardDavConnector {
         let uid = existing_remote_id
             .filter(|s| !s.trim().is_empty())
             .and_then(|rid| rid.rsplit('/').next())
-            .map(|s| s.trim_end_matches(".vcf"))
+            .map(strip_vcf_suffix)
             .unwrap_or(group_id)
             .to_owned();
         let name_owned = name.to_owned();

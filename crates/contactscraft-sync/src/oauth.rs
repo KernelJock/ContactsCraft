@@ -16,11 +16,21 @@ use uuid::Uuid;
 use crate::types::{ProviderCredentials, SyncError};
 
 /// OAuth2 PKCE code verifier and S256 challenge pair.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PkcePair {
     pub verifier: String,
     pub challenge: String,
     pub state: String,
+}
+
+impl std::fmt::Debug for PkcePair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PkcePair")
+            .field("verifier", &"[REDACTED]")
+            .field("challenge", &self.challenge)
+            .field("state", &self.state)
+            .finish()
+    }
 }
 
 impl PkcePair {
@@ -41,6 +51,29 @@ impl PkcePair {
     }
 }
 
+fn validate_tenant_id(tenant: &str) -> Result<&str, SyncError> {
+    let trimmed = tenant.trim();
+    if trimmed.is_empty() {
+        return Ok("common");
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(SyncError::Auth(format!(
+            "invalid OAuth tenant_id '{tenant}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn safe_expires_at(now: DateTime<Utc>, secs: i64) -> Option<DateTime<Utc>> {
+    if secs < 0 {
+        return Some(now);
+    }
+    chrono::TimeDelta::try_seconds(secs).and_then(|d| now.checked_add_signed(d))
+}
+
 /// Return the OAuth2 token endpoint URL for `provider`.
 pub fn oauth_token_url(
     provider: ProviderKind,
@@ -49,10 +82,7 @@ pub fn oauth_token_url(
     match provider {
         ProviderKind::Google => Ok("https://oauth2.googleapis.com/token".to_owned()),
         ProviderKind::M365 => {
-            let tenant = tenant_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("common");
+            let tenant = validate_tenant_id(tenant_id.unwrap_or("common"))?;
             Ok(format!(
                 "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
             ))
@@ -71,9 +101,22 @@ pub fn oauth_token_url(
 /// Build a shared HTTP client for sync connectors with connect/request timeouts.
 #[must_use]
 pub fn build_sync_http_client() -> reqwest::Client {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many HTTP redirects");
+        }
+        if let Some(prev) = attempt.previous().last()
+            && prev.scheme() == "https"
+            && attempt.url().scheme() == "http"
+        {
+            return attempt.error("refusing insecure https->http redirect");
+        }
+        attempt.follow()
+    });
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(45))
+        .redirect(policy)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -118,11 +161,7 @@ pub fn build_m365_auth_url(
     redirect_uri: &str,
     pkce: &PkcePair,
 ) -> Result<String, SyncError> {
-    let tenant = if tenant_id.trim().is_empty() {
-        "common"
-    } else {
-        tenant_id.trim()
-    };
+    let tenant = validate_tenant_id(tenant_id)?;
     let mut url = Url::parse(&format!(
         "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"
     ))
@@ -214,13 +253,24 @@ impl LoopbackOAuthListener {
                 .map_err(|_| SyncError::Auth("OAuth callback timed out".to_owned()))?
                 .map_err(|e| SyncError::Auth(format!("OAuth accept failed: {e}")))?;
 
-            let req = match read_http_headers(&mut socket).await {
+            let req = match read_http_headers(&mut socket, deadline).await {
                 Ok(text) if !text.trim().is_empty() => text,
                 _ => continue,
             };
             let request_line = req.lines().next().unwrap_or("");
-            let target = request_line.split_whitespace().nth(1).unwrap_or("/");
-            let parsed = match Url::parse(&format!("http://127.0.0.1{target}")) {
+            let mut line_parts = request_line.split_whitespace();
+            let method = line_parts.next().unwrap_or("");
+            if !method.eq_ignore_ascii_case("GET") {
+                write_html_response(&mut socket, 405, "Method not allowed").await;
+                continue;
+            }
+            let target = line_parts.next().unwrap_or("/");
+            let parsed = if target.starts_with("http://") || target.starts_with("https://") {
+                Url::parse(target)
+            } else {
+                Url::parse(&format!("http://127.0.0.1{target}"))
+            };
+            let parsed = match parsed {
                 Ok(u) => u,
                 Err(_) => {
                     write_html_response(&mut socket, 400, "Invalid callback request").await;
@@ -232,16 +282,27 @@ impl LoopbackOAuthListener {
                 continue;
             }
 
-            return handle_oauth_callback(&mut socket, &parsed, expected_state).await;
+            match handle_oauth_callback(&mut socket, &parsed, expected_state).await? {
+                CallbackOutcome::Code(code) => return Ok(code),
+                CallbackOutcome::Continue => continue,
+            }
         }
     }
 }
 
-async fn read_http_headers(socket: &mut tokio::net::TcpStream) -> Result<String, SyncError> {
+enum CallbackOutcome {
+    Code(String),
+    Continue,
+}
+
+async fn read_http_headers(
+    socket: &mut tokio::net::TcpStream,
+    overall_deadline: tokio::time::Instant,
+) -> Result<String, SyncError> {
     const MAX_BYTES: usize = 16_384;
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
-    let read_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let read_deadline = overall_deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
     loop {
         if buf.len() >= MAX_BYTES {
             break;
@@ -266,7 +327,7 @@ async fn handle_oauth_callback(
     socket: &mut tokio::net::TcpStream,
     parsed: &Url,
     expected_state: &str,
-) -> Result<String, SyncError> {
+) -> Result<CallbackOutcome, SyncError> {
     let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
     if let Some(err) = params.get("error") {
         let detail = params
@@ -281,11 +342,11 @@ async fn handle_oauth_callback(
     let got_state = params.get("state").map(String::as_str).unwrap_or("");
     if got_state != expected_state {
         write_html_response(socket, 400, "Invalid OAuth state").await;
-        return Err(SyncError::Auth("invalid OAuth state".to_owned()));
+        return Ok(CallbackOutcome::Continue);
     }
     let Some(code) = params.get("code").filter(|c| !c.is_empty()) else {
         write_html_response(socket, 400, "Missing authorization code").await;
-        return Err(SyncError::Auth("missing authorization code".to_owned()));
+        return Ok(CallbackOutcome::Continue);
     };
 
     write_html_response(
@@ -294,7 +355,7 @@ async fn handle_oauth_callback(
         "Connected to ContactsCraft. You may close this tab.",
     )
     .await;
-    Ok(code.clone())
+    Ok(CallbackOutcome::Code(code.clone()))
 }
 
 fn escape_html(raw: &str) -> String {
@@ -309,6 +370,7 @@ async fn write_html_response(socket: &mut tokio::net::TcpStream, status: u16, me
     let reason = match status {
         200 => "OK",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         _ => "Bad Request",
     };
     let escaped = escape_html(message);
@@ -391,7 +453,7 @@ pub async fn exchange_oauth_code(
     let expires_at = json
         .get("expires_in")
         .and_then(serde_json::Value::as_i64)
-        .map(|secs| params.now + chrono::Duration::seconds(secs));
+        .and_then(|secs| safe_expires_at(params.now, secs));
 
     Ok(ProviderCredentials::OAuth2 {
         client_id: params.client_id.to_owned(),
@@ -460,7 +522,7 @@ pub async fn refresh_oauth_token(
     if let Some(secret) = client_secret.as_deref().filter(|s| !s.is_empty()) {
         form.push(("client_secret", secret));
     }
-    if tenant_id.is_some() {
+    if tenant_id.as_deref().is_some_and(|t| !t.trim().is_empty()) {
         form.push(("scope", "offline_access User.Read Contacts.ReadWrite"));
     }
 
@@ -491,7 +553,7 @@ pub async fn refresh_oauth_token(
     let expires_at = json
         .get("expires_in")
         .and_then(serde_json::Value::as_i64)
-        .map(|secs| now + chrono::Duration::seconds(secs));
+        .and_then(|secs| safe_expires_at(now, secs));
 
     Ok(ProviderCredentials::OAuth2 {
         client_id: client_id.clone(),
@@ -548,40 +610,13 @@ pub async fn fetch_latest_github_release(
     user_agent: &str,
 ) -> Result<(String, String), SyncError> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
         .user_agent(user_agent)
         .build()
         .map_err(|e| SyncError::Http(format!("failed building HTTP client: {e}")))?;
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let resp = client
-        .get(&url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| SyncError::Http(format!("update check failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(SyncError::Http(format!(
-            "GitHub returned HTTP {}",
-            resp.status().as_u16()
-        )));
-    }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| SyncError::Http(format!("invalid release response: {e}")))?;
-    let tag = body
-        .get("tag_name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| SyncError::Http("release tag_name missing".to_owned()))?
-        .to_owned();
-    let html_url = body
-        .get("html_url")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
-    Ok((tag, html_url))
+    let info =
+        crate::updater::fetch_latest_release_info(&client, crate::updater::GITHUB_API_BASE, repo)
+            .await?;
+    Ok((info.tag_name, info.html_url))
 }

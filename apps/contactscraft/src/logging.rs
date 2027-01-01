@@ -18,15 +18,23 @@ struct LogWriter {
     written: u64,
 }
 
+fn open_private_log(path: &Path) -> Option<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path).ok();
+    set_file_owner_only(path);
+    file
+}
+
 impl LogWriter {
     fn open(path: PathBuf, rotated_path: PathBuf) -> Self {
         let written = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok();
-        set_file_owner_only(&path);
+        let file = open_private_log(&path);
         Self {
             path,
             rotated_path,
@@ -42,18 +50,14 @@ impl LogWriter {
         self.file.take();
         let _ = fs::remove_file(&self.rotated_path);
         let _ = fs::rename(&self.path, &self.rotated_path);
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .ok();
-        set_file_owner_only(&self.path);
+        self.file = open_private_log(&self.path);
         self.written = 0;
     }
 
     fn write_entry(&mut self, level: &str, message: &str) {
         let ts = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
-        let sanitized = message.replace(['\r', '\n'], " ");
+        let redacted = contactscraft_core::redact_secrets(message);
+        let sanitized = redacted.replace(['\r', '\n'], " ");
         let line = format!("[{ts}] [{level}] {sanitized}\n");
         let bytes = line.as_bytes();
         self.rotate_if_needed(bytes.len() as u64);
@@ -100,28 +104,46 @@ fn set_file_owner_only(_path: &Path) {}
 
 /// Append an informational log line.
 pub fn log_info(message: &str) {
-    if let Some(mutex) = LOGGER.get()
-        && let Ok(mut writer) = mutex.lock()
-    {
+    if let Some(mutex) = LOGGER.get() {
+        let mut writer = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         writer.write_entry("INFO", message);
     }
 }
 
 /// Append a warning log line.
 pub fn log_warn(message: &str) {
-    if let Some(mutex) = LOGGER.get()
-        && let Ok(mut writer) = mutex.lock()
-    {
+    if let Some(mutex) = LOGGER.get() {
+        let mut writer = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         writer.write_entry("WARN", message);
     }
 }
 
 /// Append an error log line.
 pub fn log_error(message: &str) {
-    if let Some(mutex) = LOGGER.get()
-        && let Ok(mut writer) = mutex.lock()
-    {
+    if let Some(mutex) = LOGGER.get() {
+        let mut writer = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         writer.write_entry("ERROR", message);
+    }
+}
+
+/// Append a panic log line without deadlocking if the current thread already holds `LOGGER`.
+pub fn log_panic_safe(message: &str) {
+    if let Some(mutex) = LOGGER.get() {
+        match mutex.try_lock() {
+            Ok(mut writer) => writer.write_entry("ERROR", message),
+            Err(std::sync::TryLockError::Poisoned(err)) => {
+                err.into_inner().write_entry("ERROR", message);
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                eprintln!("[PANIC-FALLBACK] {message}");
+            }
+        }
     }
 }
 
@@ -132,9 +154,9 @@ pub fn read_recent_log_tail(max_lines: usize) -> String {
         return String::new();
     };
     let path = {
-        let Ok(writer) = mutex.lock() else {
-            return String::new();
-        };
+        let writer = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         writer.path.clone()
     };
     let Ok(content) = fs::read_to_string(path) else {

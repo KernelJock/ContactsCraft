@@ -865,3 +865,31 @@ fn enrichment_domain_propagation_linkedin_parser_and_apply() {
             .any(|(f, v, _)| *f == EnrichmentField::Company && v == "Analytical Engines")
     );
 }
+
+#[test]
+fn audit_redacts_custom_secret_fields_spaced_keys_and_uppercase_app_passwords() {
+    use contactscraft_core::{CustomFieldEntry, compute_contact_field_changes, redact_secrets};
+
+    let redacted = redact_secrets(
+        r#"api key="super secret value" ABCD-EFGH-IJKL-MNOP pwd=hunter2 cookie='sess=xyz 123'"#,
+    );
+    assert!(!redacted.contains("super secret value"));
+    assert!(!redacted.contains("ABCD-EFGH-IJKL-MNOP"));
+    assert!(!redacted.contains("hunter2"));
+    assert!(!redacted.contains("sess=xyz 123"));
+
+    let before = make_contact("Sec", "Test", "sec@example.org", "");
+    let mut after = before.clone();
+    after.custom_fields.push(CustomFieldEntry {
+        label: "API Token".to_owned(),
+        value: "tok-do-not-leak".to_owned(),
+    });
+    let changes = compute_contact_field_changes(&before, &after);
+    let custom = changes.iter().find(|c| c.field == "custom_fields");
+    assert!(custom.is_some());
+    assert!(
+        custom
+            .and_then(|c| c.new_value.as_deref())
+            .is_some_and(|v| !v.contains("tok-do-not-leak") && v.contains("[REDACTED]"))
+    );
+}

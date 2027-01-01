@@ -246,6 +246,7 @@ pub struct InlineEditState {
     pub contact_id: Uuid,
     pub column: ColumnId,
     pub value: String,
+    pub original_value: String,
     pub focus_requested: bool,
 }
 

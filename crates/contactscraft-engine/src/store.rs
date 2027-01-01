@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -39,6 +39,7 @@ pub struct LoadedWorkspace {
 /// SQLite-backed canonical storage engine.
 pub struct HubStore {
     conn: Connection,
+    db_path: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for HubStore {
@@ -119,6 +120,13 @@ impl HubStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| EngineError::Storage(format!("failed creating db dir: {e}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
+            }
         }
         let conn = Connection::open(path)
             .map_err(|e| EngineError::Storage(format!("failed opening sqlite db: {e}")))?;
@@ -134,8 +142,25 @@ impl HubStore {
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sidecar_path = Path::new(&sidecar);
+                if sidecar_path.exists() {
+                    let _ = fs::set_permissions(sidecar_path, fs::Permissions::from_mode(0o600));
+                }
+            }
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            db_path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// Return the on-disk database path when backed by a file (`None` for in-memory stores).
+    #[must_use]
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
     }
 
     /// Return the bundled SQLite engine version string (e.g. `"3.54.1"`).
@@ -208,12 +233,61 @@ impl HubStore {
         Ok(())
     }
 
+    /// Renew an active cross-process sync lease owned by `owner`.
+    pub fn renew_sync_lease(
+        &mut self,
+        owner: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, EngineError> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE sync_lease SET acquired_at = ?2 WHERE id = 1 AND owner = ?1",
+                params![owner, now.to_rfc3339()],
+            )
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(updated > 0)
+    }
+
+    /// Clear a leftover cross-process sync lease only if it is unparseable or older than
+    /// `stale_after_secs`, leaving active leases held by other processes intact.
+    pub fn clear_stale_sync_lease(
+        &mut self,
+        now: DateTime<Utc>,
+        stale_after_secs: i64,
+    ) -> Result<bool, EngineError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        let existing: Option<String> = match tx.query_row(
+            "SELECT acquired_at FROM sync_lease WHERE id = 1",
+            [],
+            |row| row.get::<_, String>(0),
+        ) {
+            Ok(ts) => Some(ts),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(EngineError::Storage(e.to_string())),
+        };
+        let Some(ts) = existing else {
+            return Ok(false);
+        };
+        let is_stale = DateTime::parse_from_rfc3339(&ts)
+            .map(|dt| now.signed_duration_since(dt.to_utc()).num_seconds() >= stale_after_secs)
+            .unwrap_or(true);
+        if !is_stale {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM sync_lease WHERE id = 1", [])
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(true)
+    }
+
     /// Clear any leftover sync lease (used on desktop app startup after an unclean exit).
     pub fn clear_sync_lease(&mut self) -> Result<(), EngineError> {
-        self.conn
-            .execute("DELETE FROM sync_lease WHERE id = 1", [])
-            .map_err(|e| EngineError::Storage(e.to_string()))?;
-        Ok(())
+        self.clear_stale_sync_lease(Utc::now(), 120).map(|_| ())
     }
 
     /// Open an isolated in-memory SQLite database (used by tests and default GUI shell).
@@ -222,13 +296,18 @@ impl HubStore {
             .map_err(|e| EngineError::Storage(format!("failed opening in-memory db: {e}")))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| EngineError::Storage(format!("failed initializing schema: {e}")))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            db_path: None,
+        })
     }
 
-    fn load_json_rows<T: DeserializeOwned>(&self, table: &str) -> Result<Vec<T>, EngineError> {
+    fn load_json_rows_conn<T: DeserializeOwned>(
+        conn: &Connection,
+        table: &str,
+    ) -> Result<Vec<T>, EngineError> {
         let sql = format!("SELECT json FROM {table}");
-        let mut stmt = self
-            .conn
+        let mut stmt = conn
             .prepare(&sql)
             .map_err(|e| EngineError::Storage(e.to_string()))?;
         let rows = stmt
@@ -244,21 +323,21 @@ impl HubStore {
         Ok(out)
     }
 
-    /// Load the entire workspace state from SQLite.
-    pub fn load_workspace(&self) -> Result<LoadedWorkspace, EngineError> {
-        let contacts: Vec<CanonicalContact> = self.load_json_rows("contacts")?;
-        let groups: Vec<ContactGroup> = self.load_json_rows("groups")?;
-        let accounts: Vec<AccountConfig> = self.load_json_rows("accounts")?;
+    fn load_workspace_conn(conn: &Connection) -> Result<LoadedWorkspace, EngineError> {
+        let contacts: Vec<CanonicalContact> = Self::load_json_rows_conn(conn, "contacts")?;
+        let groups: Vec<ContactGroup> = Self::load_json_rows_conn(conn, "groups")?;
+        let accounts: Vec<AccountConfig> = Self::load_json_rows_conn(conn, "accounts")?;
         let deleted_contacts: Vec<DeletedContactTombstone> =
-            self.load_json_rows("deleted_contacts")?;
-        let deleted_groups: Vec<DeletedGroupTombstone> = self.load_json_rows("deleted_groups")?;
-        let pending_conflicts: Vec<SyncConflict> = self.load_json_rows("sync_conflicts")?;
-        let smart_filters: Vec<SmartFilter> = self.load_json_rows("smart_filters")?;
+            Self::load_json_rows_conn(conn, "deleted_contacts")?;
+        let deleted_groups: Vec<DeletedGroupTombstone> =
+            Self::load_json_rows_conn(conn, "deleted_groups")?;
+        let pending_conflicts: Vec<SyncConflict> =
+            Self::load_json_rows_conn(conn, "sync_conflicts")?;
+        let smart_filters: Vec<SmartFilter> = Self::load_json_rows_conn(conn, "smart_filters")?;
 
         let mut sync_tokens = BTreeMap::new();
         {
-            let mut stmt = self
-                .conn
+            let mut stmt = conn
                 .prepare("SELECT account_id, token FROM sync_tokens")
                 .map_err(|e| EngineError::Storage(e.to_string()))?;
             let rows = stmt
@@ -272,7 +351,7 @@ impl HubStore {
             }
         }
 
-        let ignored_pairs: IgnoredPairs = match self.conn.query_row(
+        let ignored_pairs: IgnoredPairs = match conn.query_row(
             "SELECT json FROM kv_meta WHERE key = 'ignored_pairs'",
             [],
             |row| row.get::<_, String>(0),
@@ -286,8 +365,7 @@ impl HubStore {
 
         let mut activity_log = Vec::new();
         {
-            let mut stmt = self
-                .conn
+            let mut stmt = conn
                 .prepare("SELECT json FROM activity_log ORDER BY seq DESC LIMIT 500")
                 .map_err(|e| EngineError::Storage(e.to_string()))?;
             let rows = stmt
@@ -301,7 +379,7 @@ impl HubStore {
             }
         }
 
-        let enrichment_suggestions = self.load_enrichment_suggestions()?;
+        let enrichment_suggestions = Self::load_enrichment_suggestions_conn(conn)?;
 
         Ok(LoadedWorkspace {
             hub: HubState {
@@ -318,6 +396,11 @@ impl HubStore {
             activity_log,
             enrichment_suggestions,
         })
+    }
+
+    /// Load the entire workspace state from SQLite.
+    pub fn load_workspace(&self) -> Result<LoadedWorkspace, EngineError> {
+        Self::load_workspace_conn(&self.conn)
     }
 
     fn replace_json_table<T: Serialize>(
@@ -341,30 +424,60 @@ impl HubStore {
         Ok(())
     }
 
-    /// Persist the entire workspace atomically inside a single `BEGIN IMMEDIATE` transaction.
-    pub fn save_workspace(&mut self, ws: &LoadedWorkspace) -> Result<(), EngineError> {
+    /// Persist the entire workspace atomically inside a single `BEGIN IMMEDIATE` transaction,
+    /// checking `PRAGMA data_version` inside the transaction and invoking `on_conflict` when an
+    /// external writer committed since `expected_data_version`.
+    pub fn save_workspace_checked<F>(
+        &mut self,
+        ws: &mut LoadedWorkspace,
+        expected_data_version: Option<i64>,
+        on_conflict: F,
+    ) -> Result<i64, EngineError>
+    where
+        F: FnOnce(&mut LoadedWorkspace, LoadedWorkspace),
+    {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| EngineError::Storage(e.to_string()))?;
 
+        if let Some(expected) = expected_data_version {
+            let current: i64 = tx
+                .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+                .map_err(|e| EngineError::Storage(e.to_string()))?;
+            if current != expected {
+                let latest = Self::load_workspace_conn(&tx)?;
+                on_conflict(ws, latest);
+            }
+        }
+
+        Self::write_workspace_tx(&tx, ws)?;
+        tx.commit()
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        self.data_version()
+    }
+
+    fn write_workspace_tx(
+        tx: &rusqlite::Transaction<'_>,
+        ws: &LoadedWorkspace,
+    ) -> Result<(), EngineError> {
         Self::replace_json_table(
-            &tx,
+            tx,
             "contacts",
             ws.hub.contacts.iter().map(|c| (c.id.to_string(), c)),
         )?;
         Self::replace_json_table(
-            &tx,
+            tx,
             "groups",
             ws.hub.groups.iter().map(|g| (g.id.to_string(), g)),
         )?;
         Self::replace_json_table(
-            &tx,
+            tx,
             "accounts",
             ws.hub.accounts.iter().map(|a| (a.id.clone(), a)),
         )?;
         Self::replace_json_table(
-            &tx,
+            tx,
             "deleted_contacts",
             ws.hub
                 .deleted_contacts
@@ -372,7 +485,7 @@ impl HubStore {
                 .map(|t| (t.contact_id.clone(), t)),
         )?;
         Self::replace_json_table(
-            &tx,
+            tx,
             "deleted_groups",
             ws.hub
                 .deleted_groups
@@ -380,12 +493,12 @@ impl HubStore {
                 .map(|t| (t.group_id.clone(), t)),
         )?;
         Self::replace_json_table(
-            &tx,
+            tx,
             "smart_filters",
             ws.smart_filters.iter().map(|f| (f.id.clone(), f)),
         )?;
         Self::replace_json_table(
-            &tx,
+            tx,
             "sync_conflicts",
             ws.hub.pending_conflicts.iter().map(|c| (c.id.clone(), c)),
         )?;
@@ -408,7 +521,16 @@ impl HubStore {
             params![ignored_json],
         )
         .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(())
+    }
 
+    /// Persist the entire workspace atomically inside a single `BEGIN IMMEDIATE` transaction.
+    pub fn save_workspace(&mut self, ws: &LoadedWorkspace) -> Result<(), EngineError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Self::write_workspace_tx(&tx, ws)?;
         tx.commit()
             .map_err(|e| EngineError::Storage(e.to_string()))?;
         Ok(())
@@ -487,10 +609,10 @@ impl HubStore {
         })
     }
 
-    /// Load all persisted enrichment suggestions newest-first.
-    pub fn load_enrichment_suggestions(&self) -> Result<Vec<EnrichmentSuggestion>, EngineError> {
-        let mut stmt = self
-            .conn
+    fn load_enrichment_suggestions_conn(
+        conn: &Connection,
+    ) -> Result<Vec<EnrichmentSuggestion>, EngineError> {
+        let mut stmt = conn
             .prepare(
                 "SELECT id, contact_id, field, suggested_value, source, confidence, fetched_at, status \
                  FROM enrichment_suggestions ORDER BY fetched_at DESC",
@@ -536,6 +658,11 @@ impl HubStore {
             });
         }
         Ok(out)
+    }
+
+    /// Load all persisted enrichment suggestions newest-first.
+    pub fn load_enrichment_suggestions(&self) -> Result<Vec<EnrichmentSuggestion>, EngineError> {
+        Self::load_enrichment_suggestions_conn(&self.conn)
     }
 
     /// Insert new enrichment suggestions, skipping any whose `(contact_id, field, value)`

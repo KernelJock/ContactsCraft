@@ -1,5 +1,7 @@
 //! Optional OS menu bar / system tray integration with quick sync actions.
 
+use std::sync::{Arc, Mutex};
+
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -15,6 +17,7 @@ pub enum TrayAction {
 /// Active desktop tray handle (gracefully absent in headless environments).
 pub struct DesktopTray {
     _tray: TrayIcon,
+    pending_events: Arc<Mutex<Vec<MenuEvent>>>,
     open_id: MenuId,
     quick_add_id: MenuId,
     sync_id: MenuId,
@@ -22,9 +25,10 @@ pub struct DesktopTray {
 }
 
 impl DesktopTray {
-    /// Attempt to initialize the system tray icon on the main thread.
+    /// Attempt to initialize the system tray icon on the main thread, wiring an event handler
+    /// that wakes `egui_ctx` even when the desktop window is hidden or idle.
     #[must_use]
-    pub fn try_new() -> Option<Self> {
+    pub fn try_new(egui_ctx: eframe::egui::Context) -> Option<Self> {
         let menu = Menu::new();
         let open_item = MenuItem::new("Open ContactsCraft", true, None);
         let quick_add_item = MenuItem::new("Quick Add Contact (Smart Fill)…", true, None);
@@ -41,6 +45,17 @@ impl DesktopTray {
         menu.append(&sync_item).ok()?;
         menu.append(&quit_item).ok()?;
 
+        let pending_events: Arc<Mutex<Vec<MenuEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let queue_for_handler = Arc::clone(&pending_events);
+        MenuEvent::set_event_handler(Some(Arc::new(move |evt| {
+            let mut guard = queue_for_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.push(evt);
+            drop(guard);
+            egui_ctx.request_repaint();
+        })));
+
         let icon = build_icon()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -51,6 +66,7 @@ impl DesktopTray {
 
         Some(Self {
             _tray: tray,
+            pending_events,
             open_id,
             quick_add_id,
             sync_id,
@@ -61,8 +77,19 @@ impl DesktopTray {
     /// Poll menu events without blocking.
     #[must_use]
     pub fn poll_actions(&self) -> Vec<TrayAction> {
-        let mut actions = Vec::new();
+        let mut drained = Vec::new();
+        {
+            let mut guard = self
+                .pending_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::swap(&mut drained, &mut *guard);
+        }
         while let Ok(evt) = MenuEvent::receiver().try_recv() {
+            drained.push(evt);
+        }
+        let mut actions = Vec::new();
+        for evt in drained {
             if evt.id == self.open_id {
                 actions.push(TrayAction::ShowWindow);
             } else if evt.id == self.quick_add_id {

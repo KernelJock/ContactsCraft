@@ -38,6 +38,11 @@ impl IgnoredPairs {
         }
     }
 
+    /// Merge all ignored pairs from `other` into `self`.
+    pub fn merge_from(&mut self, other: Self) {
+        self.pairs.extend(other.pairs);
+    }
+
     /// Check whether a pair is ignored.
     #[must_use]
     pub fn contains(&self, a: Uuid, b: Uuid) -> bool {

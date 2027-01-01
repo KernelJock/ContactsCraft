@@ -554,6 +554,32 @@ fn mcp_http_rejects_non_loopback_and_serves_loopback_requests()
         }))?;
         assert!(ctx_resp.starts_with("HTTP/1.1 200 OK"));
         assert!(ctx_resp.contains("acme.example"));
+
+        // Reject cross-origin browser CSRF, text/plain simple requests, and DNS-rebinding Host headers.
+        let send_raw = |raw: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let mut stream = TcpStream::connect(&bind_addr)?;
+            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            stream.write_all(raw.as_bytes())?;
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp)?;
+            Ok(resp)
+        };
+        let payload = r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#;
+        let bad_origin = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {bind_addr}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        assert!(send_raw(&bad_origin)?.starts_with("HTTP/1.1 403"));
+        let bad_host = format!(
+            "POST /mcp HTTP/1.1\r\nHost: evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        assert!(send_raw(&bad_host)?.starts_with("HTTP/1.1 403"));
+        let bad_ct = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {bind_addr}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        assert!(send_raw(&bad_ct)?.starts_with("HTTP/1.1 415"));
         Ok(())
     })();
 
