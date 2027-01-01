@@ -14,7 +14,7 @@ use contactscraft_core::{
 };
 use contactscraft_engine::{
     Command, CommandOutput, CredentialStore, DesktopCredentialStore,
-    ENRICHMENT_SEARCH_CREDENTIAL_ID, Engine, InMemoryCredentialStore,
+    ENRICHMENT_SEARCH_CREDENTIAL_ID, Engine,
 };
 use contactscraft_sync::{
     ByokSearchConfig, DomainMetadata, DownloadedUpdate, EnrichmentCacheEntry, GITHUB_API_BASE,
@@ -581,18 +581,13 @@ impl Drop for BackgroundSyncHandle {
 
 fn is_auto_sync_due(
     db_path: &Path,
-    backup_dir: &Path,
+    _backup_dir: &Path,
     last_auto_sync: Option<DateTime<Utc>>,
 ) -> bool {
-    let Ok(mut engine) = Engine::open(
-        db_path,
-        backup_dir.to_path_buf(),
-        None,
-        Box::new(InMemoryCredentialStore::default()),
-    ) else {
+    let Ok(store) = contactscraft_engine::HubStore::open(db_path) else {
         return false;
     };
-    let Ok(CommandOutput::Accounts { accounts }) = engine.dispatch(Command::ListAccounts) else {
+    let Ok(accounts) = store.load_accounts() else {
         return false;
     };
     let min_interval = accounts

@@ -9,7 +9,7 @@ const RAW_EN_TSV: &str = include_str!("../../../locales/en.tsv");
 /// Parsed localization catalog with English source fallback (ArtCraft Rule 16).
 #[derive(Debug, Clone)]
 pub struct Catalog {
-    entries: HashMap<(String, String), String>,
+    entries: HashMap<String, HashMap<String, String>>,
     problems: Vec<String>,
 }
 
@@ -18,14 +18,17 @@ impl Catalog {
     #[must_use]
     pub fn english() -> Self {
         let (rows, problems) = parse(RAW_EN_TSV, 2);
-        let mut entries = HashMap::with_capacity(rows.len());
+        let mut entries: HashMap<String, HashMap<String, String>> = HashMap::new();
         for Entry {
             context,
             source,
             translation,
         } in rows
         {
-            entries.insert((context, source), translation);
+            entries
+                .entry(context)
+                .or_default()
+                .insert(source, translation);
         }
         Self { entries, problems }
     }
@@ -36,11 +39,12 @@ impl Catalog {
         self.tr_ctx("", source)
     }
 
-    /// Look up a translated string with context, falling back to `source`.
+    /// Look up a translated string with context, falling back to `source` without allocation.
     #[must_use]
     pub fn tr_ctx<'a>(&'a self, context: &str, source: &'a str) -> &'a str {
         self.entries
-            .get(&(context.to_owned(), source.to_owned()))
+            .get(context)
+            .and_then(|map| map.get(source))
             .map_or(source, String::as_str)
     }
 

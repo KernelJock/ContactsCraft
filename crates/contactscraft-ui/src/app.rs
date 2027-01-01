@@ -17,7 +17,7 @@ use crate::state::{
 };
 use crate::table::{TableCtx, filtered_contacts, render_contacts_view};
 use crate::theme::{
-    NameFormat, RowDensity, ThemeMode, UiFont, apply_theme, install_fonts, pill_badge,
+    NameFormat, RowDensity, ThemeMode, ThemePalette, UiFont, apply_theme, install_fonts, pill_badge,
 };
 use crate::views::{render_activity, render_backups, render_sync_sources, render_trash};
 
@@ -28,6 +28,8 @@ pub struct ContactsCraftApp {
     state: UiState,
     avatar_cache: AvatarCache,
     installed_font: Option<UiFont>,
+    applied_theme: Option<(ThemeMode, RowDensity)>,
+    cached_palette: Option<ThemePalette>,
     pending_host_actions: Vec<HostAction>,
 }
 
@@ -62,6 +64,8 @@ impl ContactsCraftApp {
             state,
             avatar_cache: AvatarCache::default(),
             installed_font: None,
+            applied_theme: None,
+            cached_palette: None,
             pending_host_actions: Vec::new(),
         };
         app.refresh();
@@ -876,11 +880,36 @@ impl ContactsCraftApp {
         }
     }
 
+    fn dispatch_no_refresh(&mut self, command: Command) -> Result<CommandOutput, EngineError> {
+        let is_parse = matches!(command, Command::ParseSignature { .. });
+        let out = self.engine.dispatch(command)?;
+        if is_parse && let CommandOutput::Signature(sig) = &out {
+            self.state.smart_fill_result = Some(sig.clone());
+            self.state.live_status = "Parsed signature locally".to_owned();
+        }
+        Ok(out)
+    }
+
     fn run_command_list(&mut self, commands: Vec<Command>) {
+        if commands.is_empty() {
+            return;
+        }
+        let mut any_needs_refresh = false;
         for cmd in commands {
-            if let Err(err) = self.dispatch(cmd) {
-                self.state.live_status = err.to_string();
+            let is_parse = matches!(cmd, Command::ParseSignature { .. });
+            match self.dispatch_no_refresh(cmd) {
+                Ok(_) => {
+                    if !is_parse {
+                        any_needs_refresh = true;
+                    }
+                }
+                Err(err) => {
+                    self.state.live_status = err.to_string();
+                }
             }
+        }
+        if any_needs_refresh {
+            self.refresh();
         }
     }
 
@@ -891,7 +920,17 @@ impl ContactsCraftApp {
             install_fonts(&ctx, self.state.ui_font);
             self.installed_font = Some(self.state.ui_font);
         }
-        let palette = apply_theme(&ctx, self.state.theme_mode, self.state.density);
+        let desired_theme = (self.state.theme_mode, self.state.density);
+        let palette = if self.applied_theme == Some(desired_theme)
+            && let Some(cached) = self.cached_palette
+        {
+            cached
+        } else {
+            let p = apply_theme(&ctx, self.state.theme_mode, self.state.density);
+            self.applied_theme = Some(desired_theme);
+            self.cached_palette = Some(p);
+            p
+        };
         self.handle_shortcuts(&ctx);
 
         // Live-region bottom status bar.

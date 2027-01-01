@@ -273,6 +273,22 @@ mod native {
         })
     }
 
+    fn fetch_dedup_keys() -> Retained<NSArray<ProtocolObject<dyn CNKeyDescriptor>>> {
+        // SAFETY: All imported `CNContact*Key` extern statics are valid immutable `NSString`
+        // constants owned by Apple's `Contacts.framework`, and omitting image data avoids
+        // expensive XPC photo transfers during pre-create duplicate scans.
+        unsafe {
+            let keys: Vec<&ProtocolObject<dyn CNKeyDescriptor>> = vec![
+                ProtocolObject::from_ref(CNContactIdentifierKey),
+                ProtocolObject::from_ref(CNContactGivenNameKey),
+                ProtocolObject::from_ref(CNContactFamilyNameKey),
+                ProtocolObject::from_ref(CNContactEmailAddressesKey),
+                ProtocolObject::from_ref(CNContactPhoneNumbersKey),
+            ];
+            NSArray::from_slice(&keys)
+        }
+    }
+
     fn fetch_keys(include_notes: bool) -> Retained<NSArray<ProtocolObject<dyn CNKeyDescriptor>>> {
         // SAFETY: All imported `CNContact*Key` extern statics are valid immutable `NSString`
         // constants owned by Apple's `Contacts.framework`, and `NSString` conforms to
@@ -1172,21 +1188,28 @@ mod native {
             });
         };
 
-        // Match existing contact in target container before creating to avoid duplicates.
-        let existing_in_container = match fetch_container_contacts(&store, &target.id, &keys) {
-            Ok(list) => list,
-            Err((true, _)) if include_notes => {
-                include_notes = false;
-                keys = fetch_keys(false);
-                fetch_container_contacts(&store, &target.id, &keys).map_err(|(_, e)| e)?
-            }
-            Err((_, err)) => return Err(err),
-        };
-        if let Some(matched) = existing_in_container
+        // Match existing contact in target container using lightweight keys (no photo XPC fetch).
+        let dedup_keys = fetch_dedup_keys();
+        let existing_in_container =
+            fetch_container_contacts(&store, &target.id, &dedup_keys).map_err(|(_, e)| e)?;
+        if let Some(matched_id) = existing_in_container
             .into_iter()
             .find(|c| cn_contact_matches_canonical(c, contact))
+            // SAFETY: `CNContactIdentifierKey` is included in `fetch_dedup_keys()`.
+            .map(|c| unsafe { c.identifier().to_string() })
         {
-            return save_updated_contact(&store, &matched, contact, include_notes, true);
+            let full_match = match fetch_contact_by_identifier(&store, &matched_id, &keys) {
+                Ok(c) => c,
+                Err((true, _)) if include_notes => {
+                    include_notes = false;
+                    keys = fetch_keys(false);
+                    fetch_contact_by_identifier(&store, &matched_id, &keys).map_err(|(_, e)| e)?
+                }
+                Err((_, err)) => return Err(err),
+            };
+            if let Some(matched) = full_match {
+                return save_updated_contact(&store, &matched, contact, include_notes, true);
+            }
         }
 
         let mut try_notes = include_notes;

@@ -507,7 +507,8 @@ pub fn paint_spinner_in_rect(ui: &Ui, rect: Rect, color: Color32) {
         sw,
         color,
     );
-    ui.ctx().request_repaint();
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 /// Allocate a square `size × size` box and paint a crisp `UiIcon`.

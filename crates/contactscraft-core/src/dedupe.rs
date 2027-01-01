@@ -296,6 +296,10 @@ fn cluster_name_matches(contacts: &[CanonicalContact], ignored: &IgnoredPairs, u
         }
     }
 
+    let token_sets: Vec<HashSet<&str>> = tokens_list
+        .iter()
+        .map(|toks| toks.iter().map(String::as_str).collect())
+        .collect();
     let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
     for bucket in prefix_buckets.into_values() {
         if bucket.len() < 2 || bucket.len() > NAME_BUCKET_CAP {
@@ -311,14 +315,12 @@ fn cluster_name_matches(contacts: &[CanonicalContact], ignored: &IgnoredPairs, u
                 if uf.find(i) == uf.find(j) && uf.min_confidence(i) >= 0.92 {
                     continue;
                 }
-                let ts1: HashSet<&str> = tokens_list[i].iter().map(String::as_str).collect();
-                let ts2: HashSet<&str> = tokens_list[j].iter().map(String::as_str).collect();
                 if let Some((conf, reason)) = evaluate_name_match(
                     &tokens_list[i],
-                    &ts1,
+                    &token_sets[i],
                     &joined_names[i],
                     &tokens_list[j],
-                    &ts2,
+                    &token_sets[j],
                     &joined_names[j],
                 ) {
                     uf.link(i, j, conf, reason);

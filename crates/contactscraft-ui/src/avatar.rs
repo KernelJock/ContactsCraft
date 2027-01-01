@@ -11,10 +11,16 @@ use image::imageops::FilterType;
 
 use crate::theme::ThemePalette;
 
-/// Per-frame texture cache keyed by `contact.avatar_hash` (or contact ID fallback).
+/// Maximum GPU textures retained in `AvatarCache` before LRU eviction.
+pub const MAX_AVATAR_CACHE_ENTRIES: usize = 512;
+const MAX_AVATAR_DIMENSION: u32 = 8192;
+const MAX_AVATAR_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Bounded LRU texture cache keyed by `contact.avatar_hash` (or byte SHA-256 fallback).
 #[derive(Default)]
 pub struct AvatarCache {
-    textures: HashMap<String, Option<TextureHandle>>,
+    textures: HashMap<String, (u64, Option<TextureHandle>)>,
+    tick: u64,
 }
 
 impl std::fmt::Debug for AvatarCache {
@@ -26,7 +32,8 @@ impl std::fmt::Debug for AvatarCache {
 }
 
 impl AvatarCache {
-    /// Return a cached GPU texture for `contact`'s photo bytes, decoding once on demand.
+    /// Return a cached GPU texture for `contact`'s photo bytes, decoding once on demand
+    /// and evicting the least-recently-used entry when capacity is exceeded.
     pub fn texture_for(
         &mut self,
         ctx: &Context,
@@ -39,22 +46,56 @@ impl AvatarCache {
         let key = contact
             .avatar_hash
             .clone()
-            .unwrap_or_else(|| contact.id.to_string());
-        if !self.textures.contains_key(&key) {
+            .unwrap_or_else(|| contactscraft_core::compute_avatar_hash(bytes));
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some(entry) = self.textures.get_mut(&key) {
+            entry.0 = tick;
+        } else {
+            if self.textures.len() >= MAX_AVATAR_CACHE_ENTRIES
+                && let Some(oldest_key) = self
+                    .textures
+                    .iter()
+                    .min_by_key(|(_, (t, _))| *t)
+                    .map(|(k, _)| k.clone())
+            {
+                self.textures.remove(&oldest_key);
+            }
             let handle = decode_avatar_texture(ctx, &key, bytes);
-            self.textures.insert(key.clone(), handle);
+            self.textures.insert(key.clone(), (tick, handle));
         }
-        self.textures.get(&key).and_then(Option::as_ref)
+        self.textures.get(&key).and_then(|(_, h)| h.as_ref())
+    }
+
+    /// Return the current number of cached entries (useful in tests).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Return whether the cache is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.textures.is_empty()
     }
 
     /// Drop any cached textures (useful in tests or after memory pressure).
     pub fn clear(&mut self) {
         self.textures.clear();
+        self.tick = 0;
     }
 }
 
 fn decode_avatar_texture(ctx: &Context, key: &str, bytes: &[u8]) -> Option<TextureHandle> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_AVATAR_DIMENSION);
+    limits.max_image_height = Some(MAX_AVATAR_DIMENSION);
+    limits.max_alloc = Some(MAX_AVATAR_ALLOC_BYTES);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let mut thumb = img.resize_to_fill(96, 96, FilterType::Triangle).to_rgba8();
     let (w, h) = thumb.dimensions();
     let cx = (w as f32 - 1.0) * 0.5;

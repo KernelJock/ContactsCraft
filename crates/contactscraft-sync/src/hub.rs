@@ -779,34 +779,55 @@ fn apply_pull_result(
     let provider = account.provider;
     let provider_key = provider.as_key();
 
-    for rid in &pull.deleted_remote_ids {
+    if !pull.deleted_remote_ids.is_empty() {
+        let mut deleted_keys: HashSet<String> =
+            HashSet::with_capacity(pull.deleted_remote_ids.len());
+        for rid in &pull.deleted_remote_ids {
+            deleted_keys.insert(rid.clone());
+            if (rid.starts_with("http://") || rid.starts_with("https://"))
+                && let Ok(parsed) = url::Url::parse(rid)
+            {
+                deleted_keys.insert(parsed.path().to_owned());
+            }
+        }
+        let lookup_deleted = |candidate: &str| -> Option<String> {
+            if deleted_keys.contains(candidate) {
+                return Some(candidate.to_owned());
+            }
+            if (candidate.starts_with("http://") || candidate.starts_with("https://"))
+                && let Ok(parsed) = url::Url::parse(candidate)
+                && deleted_keys.contains(parsed.path())
+            {
+                return Some(parsed.path().to_owned());
+            }
+            None
+        };
         for tomb in &mut state.deleted_contacts {
-            if tomb
+            if let Some(id) = tomb
                 .provider_ids
                 .get(&link_key)
-                .is_some_and(|id| remote_ids_equal(id, rid))
-                || tomb
-                    .provider_ids
-                    .get(provider_key)
-                    .is_some_and(|id| remote_ids_equal(id, rid))
+                .or_else(|| tomb.provider_ids.get(provider_key))
+                && let Some(matched_rid) = lookup_deleted(id)
             {
                 tomb.deleted_provider_ids
-                    .insert(link_key.clone(), rid.clone());
+                    .insert(link_key.clone(), matched_rid);
             }
         }
         let mut remaining = Vec::with_capacity(state.contacts.len());
         for mut c in state.contacts.drain(..) {
-            let matches = c
+            let matched_rid = c
                 .links
                 .get(&link_key)
-                .is_some_and(|l| remote_ids_equal(&l.remote_id, rid))
-                || c.source_accounts
-                    .get(&link_key)
-                    .is_some_and(|id| remote_ids_equal(id, rid));
-            if !matches {
+                .and_then(|l| lookup_deleted(&l.remote_id))
+                .or_else(|| {
+                    c.source_accounts
+                        .get(&link_key)
+                        .and_then(|id| lookup_deleted(id))
+                });
+            let Some(rid) = matched_rid else {
                 remaining.push(c);
                 continue;
-            }
+            };
             c.links.remove(&link_key);
             c.source_accounts.remove(&link_key);
             if c.pinned || !c.links.is_empty() {
@@ -818,7 +839,7 @@ fn apply_pull_result(
             } else {
                 state
                     .deleted_contacts
-                    .push(build_remote_deleted_tombstone(c, &link_key, rid, now));
+                    .push(build_remote_deleted_tombstone(c, &link_key, &rid, now));
                 report.deleted += 1;
             }
         }

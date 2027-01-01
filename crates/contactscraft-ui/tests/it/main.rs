@@ -1305,3 +1305,23 @@ fn wave6_inspector_sync_is_dirty_edit_creds_and_pruning() -> Result<(), Box<dyn 
     assert!(app.ui_state().focused_contact_id.is_none());
     Ok(())
 }
+
+#[test]
+fn wave7_avatar_cache_is_bounded_and_uses_byte_hash_when_hash_missing() {
+    use contactscraft_ui::AvatarCache;
+    let ctx = Context::default();
+    let mut cache = AvatarCache::default();
+    let id = Uuid::new_v4();
+    let mut c = CanonicalContact {
+        id,
+        first_name: "Avatar".to_owned(),
+        avatar_bytes: Some(vec![0, 1, 2, 3]),
+        avatar_hash: None,
+        ..CanonicalContact::default()
+    };
+    let _ = cache.texture_for(&ctx, &c);
+    assert_eq!(cache.len(), 1);
+    c.avatar_bytes = Some(vec![4, 5, 6, 7]);
+    let _ = cache.texture_for(&ctx, &c);
+    assert_eq!(cache.len(), 2);
+}

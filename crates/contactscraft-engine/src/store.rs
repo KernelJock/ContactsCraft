@@ -534,13 +534,24 @@ impl HubStore {
         Ok(())
     }
 
-    /// Append a redacted `ActivityEvent` to the SQLite audit log.
+    /// Load only the persisted `accounts` rows without deserializing contacts or photos.
+    pub fn load_accounts(&self) -> Result<Vec<AccountConfig>, EngineError> {
+        Self::load_json_rows_conn(&self.conn, "accounts")
+    }
+
+    /// Append a redacted `ActivityEvent` to the SQLite audit log and prune past 500 entries.
     pub fn append_activity(&self, event: &ActivityEvent) -> Result<(), EngineError> {
         let json = serde_json::to_string(event).map_err(|e| EngineError::Storage(e.to_string()))?;
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO activity_log (id, timestamp, json) VALUES (?1, ?2, ?3)",
                 params![event.id, event.timestamp.to_rfc3339(), json],
+            )
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        self.conn
+            .execute(
+                "DELETE FROM activity_log WHERE seq NOT IN (SELECT seq FROM activity_log ORDER BY seq DESC LIMIT 500)",
+                [],
             )
             .map_err(|e| EngineError::Storage(e.to_string()))?;
         Ok(())

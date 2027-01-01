@@ -563,19 +563,6 @@ impl M365Connector {
         }
     }
 
-    async fn download_photo(&self, token: &str, encoded_id: &str) -> Option<Vec<u8>> {
-        let url = format!("{}/me/contacts/{encoded_id}/photo/$value", self.api_base);
-        let resp = self
-            .send_with_backoff(|| self.client.get(&url).bearer_auth(token))
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let bytes = resp.bytes().await.ok()?;
-        (!bytes.is_empty()).then(|| bytes.to_vec())
-    }
-
     async fn fetch_contact_snapshot(
         &self,
         token: &str,
@@ -763,12 +750,7 @@ impl M365Connector {
                         }
                         continue;
                     }
-                    if let Some(mut rec) = graph_json_to_record(item) {
-                        let encoded = encode_path_segment(&rec.remote_id);
-                        if let Some(bytes) = self.download_photo(token, &encoded).await {
-                            rec.avatar_hash = Some(compute_photo_sha256(&bytes));
-                            rec.avatar_bytes = Some(bytes);
-                        }
+                    if let Some(rec) = graph_json_to_record(item) {
                         for cat in &rec.group_refs {
                             group_members
                                 .entry(cat.clone())
@@ -793,6 +775,42 @@ impl M365Connector {
                 }
                 None => None,
             };
+        }
+
+        // Download photos concurrently in bounded batches instead of sequentially per contact.
+        const M365_PHOTO_CONCURRENCY: usize = 8;
+        let targets: Vec<(usize, String)> = records
+            .iter()
+            .enumerate()
+            .map(|(idx, rec)| (idx, encode_path_segment(&rec.remote_id)))
+            .collect();
+        for chunk in targets.chunks(M365_PHOTO_CONCURRENCY) {
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, encoded) in chunk {
+                let idx = *idx;
+                let url = format!("{}/me/contacts/{encoded}/photo/$value", self.api_base);
+                let client = self.client.clone();
+                let tok = token.to_owned();
+                set.spawn(async move {
+                    let resp = client.get(&url).bearer_auth(&tok).send().await.ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let bytes = resp.bytes().await.ok()?;
+                    if bytes.is_empty() {
+                        return None;
+                    }
+                    let vec = bytes.to_vec();
+                    let hash = compute_photo_sha256(&vec);
+                    Some((idx, vec, hash))
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Ok(Some((idx, bytes, hash))) = joined {
+                    records[idx].avatar_hash = Some(hash);
+                    records[idx].avatar_bytes = Some(bytes);
+                }
+            }
         }
 
         let groups = group_members

@@ -200,14 +200,16 @@ pub fn normalize_contact_notes(
         kept.push(line);
     }
 
-    while kept.first().is_some_and(|l| l.trim().is_empty()) {
-        kept.remove(0);
-    }
-    while kept.last().is_some_and(|l| l.trim().is_empty()) {
-        kept.pop();
+    let start = kept
+        .iter()
+        .position(|l| !l.trim().is_empty())
+        .unwrap_or(kept.len());
+    let mut end = kept.len();
+    while end > start && kept[end - 1].trim().is_empty() {
+        end -= 1;
     }
 
-    let joined = kept.join("\n").trim().to_owned();
+    let joined = kept[start..end].join("\n").trim().to_owned();
     (!joined.is_empty()).then_some(joined)
 }
 

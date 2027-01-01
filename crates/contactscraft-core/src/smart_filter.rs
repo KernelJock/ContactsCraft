@@ -98,6 +98,7 @@ fn field_values(
     contact: &CanonicalContact,
     field: SmartFilterField,
     groups: &[ContactGroup],
+    group_names: &HashMap<Uuid, &str>,
 ) -> Vec<String> {
     match field {
         SmartFilterField::Provider => {
@@ -116,12 +117,10 @@ fn field_values(
             set.into_iter().collect()
         }
         SmartFilterField::Group => {
-            let name_by_id: HashMap<Uuid, &str> =
-                groups.iter().map(|g| (g.id, g.name.as_str())).collect();
             let mut vals = BTreeSet::new();
             for gid in &contact.groups {
                 vals.insert(gid.to_string());
-                if let Some(name) = name_by_id.get(gid) {
+                if let Some(name) = group_names.get(gid) {
                     vals.insert((*name).to_owned());
                 }
             }
@@ -253,8 +252,9 @@ fn matches_rule(
     contact: &CanonicalContact,
     rule: &SmartFilterRule,
     groups: &[ContactGroup],
+    group_names: &HashMap<Uuid, &str>,
 ) -> bool {
-    let vals = field_values(contact, rule.field, groups);
+    let vals = field_values(contact, rule.field, groups, group_names);
     let needle = rule.value.trim().to_lowercase();
 
     if rule.field == SmartFilterField::Pinned {
@@ -294,15 +294,16 @@ pub fn contact_matches_filter(
     if filter.rules.is_empty() {
         return true;
     }
+    let group_names: HashMap<Uuid, &str> = groups.iter().map(|g| (g.id, g.name.as_str())).collect();
     match filter.match_mode {
         MatchMode::All => filter
             .rules
             .iter()
-            .all(|rule| matches_rule(contact, rule, groups)),
+            .all(|rule| matches_rule(contact, rule, groups, &group_names)),
         MatchMode::Any => filter
             .rules
             .iter()
-            .any(|rule| matches_rule(contact, rule, groups)),
+            .any(|rule| matches_rule(contact, rule, groups, &group_names)),
     }
 }
 
@@ -313,9 +314,22 @@ pub fn evaluate_smart_filter(
     filter: &SmartFilter,
     groups: &[ContactGroup],
 ) -> Vec<Uuid> {
+    if filter.rules.is_empty() {
+        return contacts.iter().map(|c| c.id).collect();
+    }
+    let group_names: HashMap<Uuid, &str> = groups.iter().map(|g| (g.id, g.name.as_str())).collect();
     contacts
         .iter()
-        .filter(|c| contact_matches_filter(c, filter, groups))
+        .filter(|c| match filter.match_mode {
+            MatchMode::All => filter
+                .rules
+                .iter()
+                .all(|rule| matches_rule(c, rule, groups, &group_names)),
+            MatchMode::Any => filter
+                .rules
+                .iter()
+                .any(|rule| matches_rule(c, rule, groups, &group_names)),
+        })
         .map(|c| c.id)
         .collect()
 }

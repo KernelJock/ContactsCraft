@@ -2116,3 +2116,52 @@ fn wave5_backup_settings_persist_remove_account_scrubs_and_conflict_keeps_all_fi
     fs::remove_dir_all(&base)?;
     Ok(())
 }
+
+#[test]
+fn wave7_store_load_accounts_and_activity_pruning() -> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{AccountConfig, AccountProfile, ProviderKind, SyncDirection};
+    use contactscraft_engine::{ActivityEvent, HubStore};
+
+    let base = make_temp_dir("wave7_store")?;
+    let db = base.join("hub.db");
+    let mut store = HubStore::open(&db)?;
+    let mut ws = store.load_workspace()?;
+    ws.hub.accounts.push(AccountConfig {
+        id: "acc-1".to_owned(),
+        name: "Primary".to_owned(),
+        provider: ProviderKind::Google,
+        enabled: true,
+        sync_direction: SyncDirection::TwoWay,
+        auto_sync_minutes: 10,
+        account_profile: AccountProfile::All,
+        scoped_groups: Vec::new(),
+        account_email: None,
+        server_url: None,
+        carddav_preset: None,
+        last_error: None,
+    });
+    store.save_workspace(&ws)?;
+    let accounts = store.load_accounts()?;
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, "acc-1");
+
+    let now = chrono::Utc::now();
+    for i in 0..515usize {
+        store.append_activity(&ActivityEvent {
+            id: format!("evt-{i}"),
+            timestamp: now,
+            category: "sync".to_owned(),
+            action: "tick".to_owned(),
+            detail: format!("event {i}"),
+            provider: "google".to_owned(),
+            counts: std::collections::BTreeMap::new(),
+            field_changes: Vec::new(),
+            affected_contacts: Vec::new(),
+            account_summaries: Vec::new(),
+        })?;
+    }
+    let loaded = store.load_workspace()?;
+    assert_eq!(loaded.activity_log.len(), 500);
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}

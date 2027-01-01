@@ -105,43 +105,53 @@ pub async fn probe_local_llm_endpoints(
     client: &reqwest::Client,
     endpoints: &[(LocalLlmRuntimeKind, String)],
 ) -> Option<DetectedLocalLlm> {
-    for (kind, raw_base) in endpoints {
-        let base = raw_base.trim().trim_end_matches('/');
-        if !is_loopback_url(base) {
+    let mut set = tokio::task::JoinSet::new();
+    for (priority, (kind, raw_base)) in endpoints.iter().enumerate() {
+        let base = raw_base.trim().trim_end_matches('/').to_owned();
+        if !is_loopback_url(&base) {
             continue;
         }
-        let url = format!("{base}/v1/models");
-        let Ok(resp) = client
-            .get(&url)
-            .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let Ok(payload) = resp.json::<serde_json::Value>().await else {
-            continue;
-        };
-        if let Some(model_id) = payload
-            .get("data")
-            .and_then(|d| d.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let client = client.clone();
+        let kind = *kind;
+        set.spawn(async move {
+            let url = format!("{base}/v1/models");
+            let resp = client
+                .get(&url)
+                .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let payload = resp.json::<serde_json::Value>().await.ok()?;
+            let model_id = payload
+                .get("data")
+                .and_then(|d| d.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|item| item.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            Some((
+                priority,
+                DetectedLocalLlm {
+                    kind,
+                    base_url: base,
+                    model: model_id.to_owned(),
+                },
+            ))
+        });
+    }
+    let mut best: Option<(usize, DetectedLocalLlm)> = None;
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some((priority, llm))) = joined
+            && best.as_ref().is_none_or(|(bp, _)| priority < *bp)
         {
-            return Some(DetectedLocalLlm {
-                kind: *kind,
-                base_url: base.to_owned(),
-                model: model_id.to_owned(),
-            });
+            best = Some((priority, llm));
         }
     }
-    None
+    best.map(|(_, llm)| llm)
 }
 
 /// Probe default loopback endpoints for Ollama, LM Studio, and Microsoft Foundry Local.

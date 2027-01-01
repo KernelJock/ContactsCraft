@@ -571,9 +571,20 @@ impl CanonicalContact {
                 value: f.value.clone(),
             })
             .collect();
-        let photo = self.avatar_bytes.as_ref().map(|bytes| ParsedPhoto {
-            bytes: bytes.clone(),
-            media_type: "image/jpeg".to_owned(),
+        let photo = self.avatar_bytes.as_ref().map(|bytes| {
+            let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                "image/png"
+            } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+                "image/webp"
+            } else if bytes.starts_with(b"GIF8") {
+                "image/gif"
+            } else {
+                "image/jpeg"
+            };
+            ParsedPhoto {
+                bytes: bytes.clone(),
+                media_type: media_type.to_owned(),
+            }
         });
 
         ParsedContact {

@@ -39,7 +39,7 @@ use crate::credentials::{CredentialStore, InMemoryCredentialStore};
 use crate::sandbox::AutomationRoots;
 use crate::store::{HubStore, LoadedWorkspace};
 
-const MAX_UNDO_HISTORY: usize = 50;
+const MAX_UNDO_HISTORY: usize = 25;
 
 #[derive(Debug, Clone)]
 struct UndoSnapshot {

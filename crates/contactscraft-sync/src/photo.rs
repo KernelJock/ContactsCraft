@@ -25,6 +25,9 @@ pub fn compute_photo_sha256(bytes: &[u8]) -> String {
 }
 
 fn composite_onto_white_rgb(img: &DynamicImage) -> image::RgbImage {
+    if let DynamicImage::ImageRgb8(rgb) = img {
+        return rgb.clone();
+    }
     let (w, h) = img.dimensions();
     let rgba: RgbaImage = img.to_rgba8();
     let mut rgb = image::RgbImage::new(w, h);
@@ -88,8 +91,17 @@ pub fn prepare_icloud_photo_jpeg(raw: &[u8]) -> Result<Vec<u8>, SyncError> {
         return Err(SyncError::Io("photo payload is empty".to_owned()));
     }
     let decoded = decode_bounded_image(raw)?;
+    let (orig_w, orig_h) = decoded.dimensions();
+    let orig_max = orig_w.max(orig_h);
+    let mut tested_orig = false;
 
     for max_dim in [512u32, 384, 256, 192, 128] {
+        if max_dim >= orig_max {
+            if tested_orig {
+                continue;
+            }
+            tested_orig = true;
+        }
         let resized = resize_to_fit(&decoded, max_dim);
         let rgb = composite_onto_white_rgb(&resized);
         for quality in [85u8, 75, 65, 50, 35] {
@@ -101,7 +113,13 @@ pub fn prepare_icloud_photo_jpeg(raw: &[u8]) -> Result<Vec<u8>, SyncError> {
     }
 
     let tiny = resize_to_fit(&decoded, 96);
-    encode_rgb_jpeg(&composite_onto_white_rgb(&tiny), 30)
+    let final_jpeg = encode_rgb_jpeg(&composite_onto_white_rgb(&tiny), 30)?;
+    if final_jpeg.len() > ICLOUD_MAX_PHOTO_BYTES {
+        return Err(SyncError::Io(format!(
+            "photo could not be compressed under {ICLOUD_MAX_PHOTO_BYTES} bytes"
+        )));
+    }
+    Ok(final_jpeg)
 }
 
 /// Resize and compress photo bytes to `<= 512x512` RGB JPEG (Q85) for Microsoft 365 Graph API.

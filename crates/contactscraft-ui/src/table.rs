@@ -302,9 +302,9 @@ fn matches_column_filters(
     true
 }
 
-/// Filter and sort contacts according to active navigation, search, A–Z bar, column filters, and sort order.
+/// Return filtered and sorted contact indices using precomputed sort keys (no contact clones).
 #[must_use]
-pub fn filtered_contacts(state: &UiState) -> Vec<&CanonicalContact> {
+pub fn filtered_contact_indices(state: &UiState) -> Vec<usize> {
     let query = state.search_query.trim().to_ascii_lowercase();
     let query_digits: String = query.chars().filter(char::is_ascii_digit).collect();
     let group_names: HashMap<Uuid, String> =
@@ -318,63 +318,46 @@ pub fn filtered_contacts(state: &UiState) -> Vec<&CanonicalContact> {
             HashMap::new()
         };
 
-    let mut rows: Vec<&CanonicalContact> = state
+    let mut keyed: Vec<(usize, bool, String, Option<chrono::DateTime<chrono::Utc>>)> = state
         .contacts
         .iter()
-        .filter(|c| matches_nav(c, state))
-        .filter(|c| matches_search(c, &query, &query_digits, &group_names))
-        .filter(|c| matches_letter(c, state.letter_filter, state.name_format))
-        .filter(|c| matches_column_filters(c, state, &group_names))
-        .collect();
-
-    rows.sort_by(|a, b| {
-        b.pinned.cmp(&a.pinned).then_with(|| {
-            let ord = match state.sort_column {
-                SortColumn::Name => format_contact_name(a, state.name_format)
-                    .to_ascii_lowercase()
-                    .cmp(&format_contact_name(b, state.name_format).to_ascii_lowercase()),
-                SortColumn::Company => a
-                    .company
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .cmp(&b.company.as_deref().unwrap_or("").to_ascii_lowercase()),
-                SortColumn::Email => a
+        .enumerate()
+        .filter(|(_, c)| matches_nav(c, state))
+        .filter(|(_, c)| matches_search(c, &query, &query_digits, &group_names))
+        .filter(|(_, c)| matches_letter(c, state.letter_filter, state.name_format))
+        .filter(|(_, c)| matches_column_filters(c, state, &group_names))
+        .map(|(idx, c)| {
+            let text_key = match state.sort_column {
+                SortColumn::Name => format_contact_name(c, state.name_format).to_ascii_lowercase(),
+                SortColumn::Company => c.company.as_deref().unwrap_or("").to_ascii_lowercase(),
+                SortColumn::Email => c
                     .emails
                     .first()
                     .map_or("", |e| e.email.as_str())
-                    .to_ascii_lowercase()
-                    .cmp(
-                        &b.emails
-                            .first()
-                            .map_or("", |e| e.email.as_str())
-                            .to_ascii_lowercase(),
-                    ),
-                SortColumn::Phone => a
+                    .to_ascii_lowercase(),
+                SortColumn::Phone => c
                     .phones
                     .first()
                     .map_or("", |p| p.number.as_str())
-                    .to_ascii_lowercase()
-                    .cmp(
-                        &b.phones
-                            .first()
-                            .map_or("", |p| p.number.as_str())
-                            .to_ascii_lowercase(),
-                    ),
-                SortColumn::City => a
+                    .to_ascii_lowercase(),
+                SortColumn::City => c
                     .addresses
                     .first()
                     .and_then(|addr| addr.city.as_deref())
                     .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .cmp(
-                        &b.addresses
-                            .first()
-                            .and_then(|addr| addr.city.as_deref())
-                            .unwrap_or("")
-                            .to_ascii_lowercase(),
-                    ),
-                SortColumn::Updated => a.updated_at.cmp(&b.updated_at),
+                    .to_ascii_lowercase(),
+                SortColumn::Updated => String::new(),
+            };
+            (idx, c.pinned, text_key, c.updated_at)
+        })
+        .collect();
+
+    keyed.sort_by(|a, b| {
+        b.1.cmp(&a.1).then_with(|| {
+            let ord = if state.sort_column == SortColumn::Updated {
+                a.3.cmp(&b.3)
+            } else {
+                a.2.cmp(&b.2)
             };
             match state.sort_dir {
                 SortDir::Asc => ord,
@@ -382,7 +365,16 @@ pub fn filtered_contacts(state: &UiState) -> Vec<&CanonicalContact> {
             }
         })
     });
-    rows
+    keyed.into_iter().map(|(idx, _, _, _)| idx).collect()
+}
+
+/// Filter and sort contacts according to active navigation, search, A–Z bar, column filters, and sort order.
+#[must_use]
+pub fn filtered_contacts(state: &UiState) -> Vec<&CanonicalContact> {
+    filtered_contact_indices(state)
+        .into_iter()
+        .filter_map(|idx| state.contacts.get(idx))
+        .collect()
 }
 
 /// Context passed into contact table rendering to keep function signatures concise.
@@ -415,7 +407,7 @@ pub fn render_contacts_view(
 
     render_az_rail(ui, state, &palette);
 
-    let rows: Vec<CanonicalContact> = filtered_contacts(state).into_iter().cloned().collect();
+    let row_indices = filtered_contact_indices(state);
     let group_names: HashMap<Uuid, String> = state
         .groups
         .iter()
@@ -432,10 +424,17 @@ pub fn render_contacts_view(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(table_width);
-            render_header_row(ui, state, &rows, &rendered_widths, table_width, &palette);
+            render_header_row(
+                ui,
+                state,
+                &row_indices,
+                &rendered_widths,
+                table_width,
+                &palette,
+            );
 
             let row_height = state.density.row_height();
-            let total_rows = rows.len();
+            let total_rows = row_indices.len();
             if total_rows == 0 {
                 ui.add_space(48.0);
                 ui.vertical_centered(|ui| {
@@ -472,7 +471,9 @@ pub fn render_contacts_view(
             let mut vscroll = ScrollArea::vertical().auto_shrink([false, false]);
             if should_focus_row
                 && let Some(fid) = state.focused_contact_id
-                && let Some(pos) = rows.iter().position(|c| c.id == fid)
+                && let Some(pos) = row_indices
+                    .iter()
+                    .position(|&ci| state.contacts[ci].id == fid)
             {
                 let target_y = (pos as f32 * row_height - row_height * 2.0).max(0.0);
                 vscroll = vscroll.vertical_scroll_offset(target_y);
@@ -481,12 +482,12 @@ pub fn render_contacts_view(
             let inline_edit_id = state.inline_edit.as_ref().map(|e| e.contact_id);
             vscroll.show_rows(ui, row_height, total_rows, |ui, range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for idx in range {
-                    let contact = &rows[idx];
+                for row_pos in range {
+                    let contact = state.contacts[row_indices[row_pos]].clone();
                     if inline_edit_id == Some(contact.id) {
                         inline_edit_visible = true;
                     }
-                    render_data_row(ui, &ctx, state, contact, &layout_spec, table_ctx, &mut out);
+                    render_data_row(ui, &ctx, state, &contact, &layout_spec, table_ctx, &mut out);
                 }
             });
             if should_focus_row {
@@ -770,7 +771,7 @@ fn render_az_rail(ui: &mut Ui, state: &mut UiState, palette: &ThemePalette) {
 fn render_header_row(
     ui: &mut Ui,
     state: &mut UiState,
-    rows: &[CanonicalContact],
+    row_indices: &[usize],
     rendered_widths: &BTreeMap<ColumnId, f32>,
     table_width: f32,
     palette: &ThemePalette,
@@ -781,8 +782,10 @@ fn render_header_row(
     ui.painter()
         .rect_filled(row_rect, CornerRadius::ZERO, palette.panel);
 
-    let mut select_all =
-        !rows.is_empty() && rows.iter().all(|c| state.selected_ids.contains(&c.id));
+    let mut select_all = !row_indices.is_empty()
+        && row_indices
+            .iter()
+            .all(|&ci| state.selected_ids.contains(&state.contacts[ci].id));
     let mut x = row_rect.left();
 
     // Leading checkbox slot matching data rows to the pixel.
@@ -798,12 +801,12 @@ fn render_header_row(
             .changed()
         {
             if select_all {
-                for c in rows {
-                    state.selected_ids.insert(c.id);
+                for &ci in row_indices {
+                    state.selected_ids.insert(state.contacts[ci].id);
                 }
             } else {
-                for c in rows {
-                    state.selected_ids.remove(&c.id);
+                for &ci in row_indices {
+                    state.selected_ids.remove(&state.contacts[ci].id);
                 }
             }
         }

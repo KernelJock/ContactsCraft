@@ -831,8 +831,14 @@ impl GenericCardDavConnector {
                 )));
             }
             let mg = parse_carddav_multistatus_full(&mg_bytes)?;
+            let mut href_to_idx: std::collections::HashMap<String, usize> = resources
+                .iter()
+                .enumerate()
+                .map(|(idx, r)| (r.href.clone(), idx))
+                .collect();
             for fetched in mg.resources {
-                if let Some(slot) = resources.iter_mut().find(|r| r.href == fetched.href) {
+                if let Some(&slot_idx) = href_to_idx.get(&fetched.href) {
+                    let slot = &mut resources[slot_idx];
                     if slot.address_data.is_none() {
                         slot.address_data = fetched.address_data;
                     }
@@ -840,6 +846,7 @@ impl GenericCardDavConnector {
                         slot.etag = fetched.etag;
                     }
                 } else {
+                    href_to_idx.insert(fetched.href.clone(), resources.len());
                     resources.push(fetched);
                 }
             }

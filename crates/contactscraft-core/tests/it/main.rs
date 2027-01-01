@@ -1038,5 +1038,17 @@ fn wave5_core_dedupe_merge_hash_phone_planner_and_enrichment()
         "",
     );
     assert!(parsed_li.iter().any(|(_, v, _)| v == "Co-Founder"));
+
+    // PERF-CORE-01: to_parsed sniffs PNG magic bytes instead of hardcoding image/jpeg.
+    let mut png_contact = make_contact("Png", "User", "png@example.org", "");
+    png_contact.avatar_bytes = Some(b"\x89PNG\r\n\x1a\nfake".to_vec());
+    assert_eq!(
+        png_contact
+            .to_parsed()
+            .photo
+            .as_ref()
+            .map(|p| p.media_type.as_str()),
+        Some("image/png")
+    );
     Ok(())
 }
