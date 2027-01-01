@@ -9,18 +9,20 @@ use std::sync::Arc;
 use chrono::Utc;
 use contactscraft_core::{
     AuditFieldChange, BackupProvider, BackupReason, BackupSettings, CanonicalContact, ContactGroup,
-    ContactProfile, DeletedContactTombstone, DeletedGroupTombstone, GroupOrigin, HygieneFixOutcome,
-    MASS_DELETE_THRESHOLD, ProviderKind, TRASH_RETENTION_DAYS, apply_hygiene_fix,
+    ContactProfile, DeletedContactTombstone, DeletedGroupTombstone, EnrichmentStatus,
+    EnrichmentSuggestion, GroupOrigin, HygieneFixOutcome, MASS_DELETE_THRESHOLD, ProviderKind,
+    TRASH_RETENTION_DAYS, apply_enrichment_suggestion, apply_hygiene_fix,
     compute_contact_field_changes, compute_contact_hash, contact_display_name, create_snapshot,
     create_snapshot_dedup, create_tombstone, evaluate_smart_filter, find_duplicates,
-    find_hygiene_issues, jaro_winkler_similarity, list_snapshots, list_trash,
-    load_snapshot_contacts, merge_all_exact, merge_contacts, normalize_email, normalize_phone_e164,
-    phone_match_keys, prune_expired_trash, purge_trash, redact_secrets, restore_from_trash,
+    find_hygiene_issues, generate_domain_propagation_suggestions, jaro_winkler_similarity,
+    list_snapshots, list_trash, load_snapshot_contacts, merge_all_exact, merge_contacts,
+    normalize_email, normalize_phone_e164, phone_match_keys, prune_expired_trash, purge_trash,
+    redact_secrets, restore_from_trash,
 };
 use contactscraft_sync::{
-    CardDavPreset, GenericCardDavConnector, GoogleConnector, HubSyncEngine, ICloudConnector,
-    M365Connector, ProviderClient, ProviderCredentials, SyncError, SyncRunParams, V1Provider,
-    build_oauth_http_client, oauth_token_url, refresh_oauth_token,
+    CardDavPreset, EnrichmentCacheEntry, GenericCardDavConnector, GoogleConnector, HubSyncEngine,
+    ICloudConnector, M365Connector, ProviderClient, ProviderCredentials, SyncError, SyncRunParams,
+    V1Provider, build_oauth_http_client, oauth_token_url, refresh_oauth_token,
 };
 use contactscraft_vcard::{
     VcardVersion, parse_csv, parse_signature, parse_vcards, serialize_contact_vcard,
@@ -704,6 +706,10 @@ impl Engine {
                 account_id,
                 credentials,
             } => self.save_account_credentials(account_id, credentials),
+            Command::DeleteAccountCredentials { account_id } => {
+                self.credentials.remove(&account_id)?;
+                Ok(CommandOutput::Deleted { id: account_id })
+            }
             Command::ListCredentialStatuses => self.list_credential_statuses(),
             Command::SyncPreview => {
                 let plan = contactscraft_core::compute_dry_run_plan(
@@ -811,7 +817,155 @@ impl Engine {
                     .collect();
                 Ok(CommandOutput::Activity { events })
             }
+            Command::ListEnrichmentSuggestions { contact_id } => {
+                let _ = self.sync_if_db_changed();
+                let items = self
+                    .workspace
+                    .enrichment_suggestions
+                    .iter()
+                    .filter(|s| contact_id.is_none_or(|cid| s.contact_id == cid))
+                    .cloned()
+                    .collect();
+                Ok(CommandOutput::EnrichmentSuggestions(items))
+            }
+            Command::GenerateLocalEnrichmentSuggestions => {
+                let _ = self.sync_if_db_changed();
+                let generated = generate_domain_propagation_suggestions(
+                    &self.workspace.hub.contacts,
+                    Utc::now(),
+                );
+                let added = self.persist_enrichment_suggestions(&generated)?;
+                let pending = self
+                    .workspace
+                    .enrichment_suggestions
+                    .iter()
+                    .filter(|s| s.status == EnrichmentStatus::Pending)
+                    .count();
+                Ok(CommandOutput::EnrichmentUpdated {
+                    generated: added,
+                    pending,
+                })
+            }
+            Command::SaveEnrichmentSuggestions { suggestions } => {
+                let _ = self.sync_if_db_changed();
+                let added = self.persist_enrichment_suggestions(&suggestions)?;
+                let pending = self
+                    .workspace
+                    .enrichment_suggestions
+                    .iter()
+                    .filter(|s| s.status == EnrichmentStatus::Pending)
+                    .count();
+                Ok(CommandOutput::EnrichmentUpdated {
+                    generated: added,
+                    pending,
+                })
+            }
+            Command::AcceptEnrichmentSuggestion { suggestion_id } => {
+                let _ = self.sync_if_db_changed();
+                let suggestion = self
+                    .workspace
+                    .enrichment_suggestions
+                    .iter()
+                    .find(|s| s.id == suggestion_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        EngineError::NotFound(format!("enrichment suggestion {suggestion_id}"))
+                    })?;
+                let mut contact = self
+                    .workspace
+                    .hub
+                    .contacts
+                    .iter()
+                    .find(|c| c.id == suggestion.contact_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        EngineError::NotFound(format!("contact {}", suggestion.contact_id))
+                    })?;
+                let changed = apply_enrichment_suggestion(&mut contact, &suggestion);
+                let updated = if changed {
+                    match self.dispatch(Command::UpdateContact {
+                        contact: Box::new(contact.clone()),
+                    })? {
+                        CommandOutput::Contact(c) => c,
+                        _ => Box::new(contact),
+                    }
+                } else {
+                    Box::new(contact)
+                };
+                self.set_enrichment_suggestion_status(suggestion_id, EnrichmentStatus::Accepted)?;
+                Ok(CommandOutput::EnrichmentSuggestionApplied {
+                    suggestion_id,
+                    contact: updated,
+                })
+            }
+            Command::DismissEnrichmentSuggestion { suggestion_id } => {
+                let _ = self.sync_if_db_changed();
+                if !self
+                    .workspace
+                    .enrichment_suggestions
+                    .iter()
+                    .any(|s| s.id == suggestion_id)
+                {
+                    return Err(EngineError::NotFound(format!(
+                        "enrichment suggestion {suggestion_id}"
+                    )));
+                }
+                self.set_enrichment_suggestion_status(suggestion_id, EnrichmentStatus::Dismissed)?;
+                let pending = self
+                    .workspace
+                    .enrichment_suggestions
+                    .iter()
+                    .filter(|s| s.status == EnrichmentStatus::Pending)
+                    .count();
+                Ok(CommandOutput::EnrichmentUpdated {
+                    generated: 0,
+                    pending,
+                })
+            }
         }
+    }
+
+    /// Read a cached enrichment lookup entry from SQLite.
+    pub fn get_enrichment_cache(
+        &self,
+        key: &str,
+    ) -> Result<Option<EnrichmentCacheEntry>, EngineError> {
+        self.store.get_enrichment_cache(key)
+    }
+
+    /// Write a cached enrichment lookup entry to SQLite.
+    pub fn put_enrichment_cache(
+        &mut self,
+        entry: &EnrichmentCacheEntry,
+    ) -> Result<(), EngineError> {
+        self.store.put_enrichment_cache(entry)?;
+        self.last_data_version = self.store.data_version().unwrap_or(self.last_data_version);
+        Ok(())
+    }
+
+    fn persist_enrichment_suggestions(
+        &mut self,
+        suggestions: &[EnrichmentSuggestion],
+    ) -> Result<usize, EngineError> {
+        let added = self.store.upsert_enrichment_suggestions(suggestions)?;
+        self.workspace.enrichment_suggestions = self.store.load_enrichment_suggestions()?;
+        if let Ok(ver) = self.store.data_version() {
+            self.last_data_version = ver;
+        }
+        Ok(added)
+    }
+
+    fn set_enrichment_suggestion_status(
+        &mut self,
+        id: Uuid,
+        status: EnrichmentStatus,
+    ) -> Result<(), EngineError> {
+        self.store.update_enrichment_suggestion_status(id, status)?;
+        self.workspace.enrichment_suggestions = self.store.load_enrichment_suggestions()?;
+        if let Ok(ver) = self.store.data_version() {
+            self.last_data_version = ver;
+        }
+        Ok(())
     }
 
     /// Dispatch a command including async `Command::SyncRun`.
@@ -2546,7 +2700,9 @@ fn credential_display_email(creds: &ProviderCredentials) -> Option<String> {
             let trimmed = email.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
-        ProviderCredentials::OAuth2 { email: None, .. } | ProviderCredentials::LocalOs => None,
+        ProviderCredentials::OAuth2 { email: None, .. }
+        | ProviderCredentials::LocalOs
+        | ProviderCredentials::ApiKey { .. } => None,
     }
 }
 
@@ -2562,6 +2718,8 @@ fn credential_identity(creds: &ProviderCredentials) -> Option<String> {
             let trimmed = email.trim().to_ascii_lowercase();
             (!trimmed.is_empty()).then_some(trimmed)
         }
-        ProviderCredentials::OAuth2 { email: None, .. } | ProviderCredentials::LocalOs => None,
+        ProviderCredentials::OAuth2 { email: None, .. }
+        | ProviderCredentials::LocalOs
+        | ProviderCredentials::ApiKey { .. } => None,
     }
 }

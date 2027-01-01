@@ -541,7 +541,7 @@ pub async fn fetch_oauth_email(
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// Query GitHub Releases (`releases/latest`) for `repo` (e.g. `"KernelJock/ContactsCraft"`),
+/// Query GitHub Releases (`releases/latest`) for `repo` (e.g. `"TheronSmash/ContactsCraft"`),
 /// returning `(tag_name, html_url)`.
 pub async fn fetch_latest_github_release(
     repo: &str,

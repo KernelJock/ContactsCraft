@@ -1646,3 +1646,140 @@ fn keyring_cache_caches_reads_and_short_circuits_after_denial()
     fs::remove_dir_all(&base)?;
     Ok(())
 }
+
+#[test]
+fn enrichment_suggestions_sqlite_cache_dedupe_accept_and_dismiss()
+-> Result<(), Box<dyn std::error::Error>> {
+    use chrono::Utc;
+    use contactscraft_core::{EnrichmentField, EnrichmentStatus};
+    use contactscraft_engine::EnrichmentCacheEntry;
+
+    let base = make_temp_dir("enrichment-sqlite")?;
+    let db_path = base.join("hub.db");
+    let backup_dir = base.join("backups");
+    let mut engine = Engine::open(
+        &db_path,
+        backup_dir.clone(),
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+
+    let peer = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Ada".to_owned(),
+        last_name: "Lovelace".to_owned(),
+        company: Some("Analytical Engines".to_owned()),
+        emails: vec![EmailEntry {
+            label: "Work".to_owned(),
+            email: "ada@acme.example".to_owned(),
+        }],
+        ..CanonicalContact::default()
+    };
+    let target = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Charles".to_owned(),
+        last_name: "Babbage".to_owned(),
+        emails: vec![EmailEntry {
+            label: "Work".to_owned(),
+            email: "charles@acme.example".to_owned(),
+        }],
+        ..CanonicalContact::default()
+    };
+    engine.dispatch(Command::CreateContact {
+        contact: Box::new(peer),
+    })?;
+    engine.dispatch(Command::CreateContact {
+        contact: Box::new(target.clone()),
+    })?;
+
+    // Cache hit + 404 miss persistence.
+    let now = Utc::now();
+    engine.put_enrichment_cache(&EnrichmentCacheEntry {
+        cache_key: "gravatar:missing".to_owned(),
+        payload_json: None,
+        fetched_at: now,
+    })?;
+    let cached = engine
+        .get_enrichment_cache("gravatar:missing")?
+        .ok_or("expected negative cache entry")?;
+    assert!(cached.is_fresh(now));
+    assert!(cached.payload_json.is_none());
+
+    let CommandOutput::EnrichmentUpdated { generated, pending } =
+        engine.dispatch(Command::GenerateLocalEnrichmentSuggestions)?
+    else {
+        return Err("expected EnrichmentUpdated".into());
+    };
+    assert_eq!(generated, 1);
+    assert_eq!(pending, 1);
+
+    // Re-running must deduplicate existing suggestions.
+    let CommandOutput::EnrichmentUpdated { generated, .. } =
+        engine.dispatch(Command::GenerateLocalEnrichmentSuggestions)?
+    else {
+        return Err("expected EnrichmentUpdated".into());
+    };
+    assert_eq!(generated, 0);
+
+    let CommandOutput::EnrichmentSuggestions(items) =
+        engine.dispatch(Command::ListEnrichmentSuggestions {
+            contact_id: Some(target.id),
+        })?
+    else {
+        return Err("expected EnrichmentSuggestions".into());
+    };
+    assert_eq!(items.len(), 1);
+    let sid = items[0].id;
+    assert_eq!(items[0].field, EnrichmentField::Company);
+    assert_eq!(items[0].status, EnrichmentStatus::Pending);
+
+    // Accept applies the field via UpdateContact and marks accepted.
+    let CommandOutput::EnrichmentSuggestionApplied { contact, .. } =
+        engine.dispatch(Command::AcceptEnrichmentSuggestion { suggestion_id: sid })?
+    else {
+        return Err("expected EnrichmentSuggestionApplied".into());
+    };
+    assert_eq!(contact.company.as_deref(), Some("Analytical Engines"));
+
+    // Dismissing works and persists across reopen.
+    let extra = contactscraft_core::EnrichmentSuggestion::new(
+        target.id,
+        EnrichmentField::Title,
+        "Inventor",
+        contactscraft_core::EnrichmentSource::BraveSearch,
+        80,
+        now,
+    );
+    let extra_id = extra.id;
+    engine.dispatch(Command::SaveEnrichmentSuggestions {
+        suggestions: vec![extra],
+    })?;
+    engine.dispatch(Command::DismissEnrichmentSuggestion {
+        suggestion_id: extra_id,
+    })?;
+
+    let mut reopened = Engine::open(
+        &db_path,
+        backup_dir,
+        None,
+        Box::new(InMemoryCredentialStore::default()),
+    )?;
+    let CommandOutput::EnrichmentSuggestions(all) =
+        reopened.dispatch(Command::ListEnrichmentSuggestions {
+            contact_id: Some(target.id),
+        })?
+    else {
+        return Err("expected EnrichmentSuggestions".into());
+    };
+    assert!(
+        all.iter()
+            .any(|s| s.id == sid && s.status == EnrichmentStatus::Accepted)
+    );
+    assert!(
+        all.iter()
+            .any(|s| s.id == extra_id && s.status == EnrichmentStatus::Dismissed)
+    );
+
+    fs::remove_dir_all(&base)?;
+    Ok(())
+}

@@ -169,6 +169,28 @@ fn render_right_actions(
         out.open_modal = Some(ActiveModal::Help);
     }
 
+    if let Some(latest) = match &state.update_check {
+        crate::state::UpdateCheckState::UpdateAvailable { latest, .. }
+        | crate::state::UpdateCheckState::ReadyToInstall { latest, .. } => Some(latest.clone()),
+        _ => None,
+    } && ui
+        .add(
+            egui::Button::new(
+                RichText::new(format!("Update {latest}"))
+                    .font(semibold_font(11.0))
+                    .color(palette.accent_text),
+            )
+            .fill(palette.accent_soft)
+            .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(12)),
+        )
+        .on_hover_text("Open Help → About to download or install update")
+        .clicked()
+    {
+        state.help_tab = crate::state::HelpTab::About;
+        out.open_modal = Some(ActiveModal::Help);
+    }
+
     render_display_menu(ui, state, catalog, palette, &mut out.host_actions);
 
     if primary_button(ui, catalog.tr("+ New Contact"), palette)

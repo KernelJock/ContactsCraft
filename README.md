@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/KernelJock/ContactsCraft/actions/workflows/ci.yml"><img src="https://github.com/KernelJock/ContactsCraft/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
-  <a href="https://github.com/KernelJock/ContactsCraft/releases/latest"><img src="https://img.shields.io/github/v/release/KernelJock/ContactsCraft?display_name=tag&sort=semver" alt="Latest Release" /></a>
+  <a href="https://github.com/TheronSmash/ContactsCraft/actions/workflows/ci.yml"><img src="https://github.com/TheronSmash/ContactsCraft/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/TheronSmash/ContactsCraft/releases/latest"><img src="https://img.shields.io/github/v/release/TheronSmash/ContactsCraft?display_name=tag&sort=semver" alt="Latest Release" /></a>
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue" alt="License: MIT / Apache-2.0" /></a>
-  <a href="https://github.com/sponsors/KernelJock"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&amp;logoColor=white" alt="Sponsor ContactsCraft on GitHub" /></a>
+  <a href="https://github.com/sponsors/TheronSmash"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&amp;logoColor=white" alt="Sponsor ContactsCraft on GitHub" /></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-slate" alt="Platforms: macOS, Windows, Linux" />
 </p>
 
@@ -114,7 +114,7 @@ Most multi-account contact sync tools and personal CRM apps lock basic features 
 ### Download Desktop Releases (macOS, Windows & Linux)
 ContactsCraft ships as a standalone native Rust desktop app with zero runtime dependencies—download the latest release directly:
 
-- [**Download Latest Release**](https://github.com/KernelJock/ContactsCraft/releases/latest)
+- [**Download Latest Release**](https://github.com/TheronSmash/ContactsCraft/releases/latest)
   - **macOS (`*-macos.zip` / `*-macos.dmg`):** Extract or open the release, move `ContactsCraft.app` to **Applications**, and grant **Contacts** permission when prompted.
   - **Windows (`*-windows.zip`):** Extract the zip and double-click `ContactsCraft.exe`.
   - **Linux (`*-linux.tar.gz`):** Extract the archive and run `./contactscraft`.
@@ -136,13 +136,13 @@ cargo run --release -p contactscraft-cli -- --help
 
 ## Support ContactsCraft
 
-ContactsCraft is 100% free and open-source with no subscriptions or feature paywalls. If it saves you time or helps keep your address books clean, consider supporting ongoing development, code-signing certificates, and cross-platform maintenance via [**GitHub Sponsors**](https://github.com/sponsors/KernelJock).
+ContactsCraft is 100% free and open-source with no subscriptions or feature paywalls. If it saves you time or helps keep your address books clean, consider supporting ongoing development, code-signing certificates, and cross-platform maintenance via [**GitHub Sponsors**](https://github.com/sponsors/TheronSmash).
 
 ---
 
 ## Project & Community
 
-- **Sponsor:** [GitHub Sponsors](https://github.com/sponsors/KernelJock)
+- **Sponsor:** [GitHub Sponsors](https://github.com/sponsors/TheronSmash)
 - **User Guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - **MCP Automation Setup:** [docs/MCP.md](docs/MCP.md)
 - **Architecture, Dev Setup & Tests:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

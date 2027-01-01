@@ -105,6 +105,11 @@ impl ContactsCraftApp {
         self.state.inspector_width = (prefs.inspector_width as f32).clamp(320.0, 680.0);
         self.state.onboarding_completed = prefs.onboarding_completed;
         self.state.last_seen_version = prefs.last_seen_version.clone();
+        self.state.enrichment_search_provider =
+            contactscraft_core::ByokSearchProvider::from_slug(&prefs.enrichment_search_provider);
+        self.state.enrichment_searxng_url = prefs.enrichment_searxng_url.clone();
+        self.state.local_llm_enabled = prefs.local_llm_enabled;
+        self.state.auto_check_updates = prefs.auto_check_updates;
         let _ = self.engine.dispatch(Command::UpdateBackupSettings {
             retention_count: self.state.backup_retention_count,
             auto_backup_before_sync: self.state.auto_backup_before_sync,
@@ -147,6 +152,10 @@ impl ContactsCraftApp {
             inspector_width: self.state.inspector_width.round().clamp(320.0, 680.0) as u32,
             onboarding_completed: self.state.onboarding_completed,
             last_seen_version: self.state.last_seen_version.clone(),
+            enrichment_search_provider: self.state.enrichment_search_provider.slug().to_owned(),
+            enrichment_searxng_url: self.state.enrichment_searxng_url.clone(),
+            local_llm_enabled: self.state.local_llm_enabled,
+            auto_check_updates: self.state.auto_check_updates,
             ..AppPrefs::default()
         }
     }
@@ -380,6 +389,16 @@ impl ContactsCraftApp {
         self.open_modal(ActiveModal::SmartFill);
     }
 
+    /// Update the active contact enrichment indicator.
+    pub fn set_enrichment_running(&mut self, contact_id: Option<uuid::Uuid>) {
+        self.state.enrichment_running_for = contact_id;
+    }
+
+    /// Update the label of any detected loopback HTTP LLM runtime.
+    pub fn set_detected_local_llm(&mut self, label: Option<String>) {
+        self.state.detected_local_llm = label;
+    }
+
     /// Mark the About version check as actively querying GitHub Releases.
     pub fn set_update_check_checking(&mut self) {
         self.state.update_check = crate::state::UpdateCheckState::Checking;
@@ -387,16 +406,63 @@ impl ContactsCraftApp {
 
     /// Apply the result of a background GitHub Releases version check.
     pub fn set_update_check_result(&mut self, result: Result<(String, String), String>) {
+        let mapped = result.map(|(latest, url)| crate::state::UpdateReleaseSummary {
+            latest,
+            url,
+            asset_name: None,
+            asset_url: None,
+            checksums_url: None,
+            release_notes: String::new(),
+        });
+        self.set_update_release_result(mapped);
+    }
+
+    /// Apply full release metadata returned by the background updater.
+    pub fn set_update_release_result(
+        &mut self,
+        result: Result<crate::state::UpdateReleaseSummary, String>,
+    ) {
         self.state.update_check = match result {
-            Ok((latest_tag, url)) => {
+            Ok(summary) => {
                 let current = env!("CARGO_PKG_VERSION");
-                if is_newer_semver(current, &latest_tag) {
+                if is_newer_semver(current, &summary.latest) {
                     crate::state::UpdateCheckState::UpdateAvailable {
-                        latest: latest_tag,
-                        url,
+                        latest: summary.latest,
+                        url: summary.url,
+                        asset_name: summary.asset_name,
+                        asset_url: summary.asset_url,
+                        checksums_url: summary.checksums_url,
+                        release_notes: summary.release_notes,
                     }
                 } else {
-                    crate::state::UpdateCheckState::UpToDate { latest: latest_tag }
+                    crate::state::UpdateCheckState::UpToDate {
+                        latest: summary.latest,
+                    }
+                }
+            }
+            Err(err) => crate::state::UpdateCheckState::Failed(err),
+        };
+    }
+
+    /// Transition updater UI state to active asset download.
+    pub fn set_update_downloading(&mut self, latest: String, asset_name: String) {
+        self.state.update_check =
+            crate::state::UpdateCheckState::Downloading { latest, asset_name };
+    }
+
+    /// Transition updater UI state after a release asset download finishes.
+    pub fn set_update_downloaded(
+        &mut self,
+        latest: String,
+        result: Result<(String, String, bool), String>,
+    ) {
+        self.state.update_check = match result {
+            Ok((file_path, sha256_hex, verified_checksum)) => {
+                crate::state::UpdateCheckState::ReadyToInstall {
+                    latest,
+                    file_path,
+                    sha256_hex,
+                    verified_checksum,
                 }
             }
             Err(err) => crate::state::UpdateCheckState::Failed(err),
@@ -513,7 +579,16 @@ impl ContactsCraftApp {
         if let Ok(CommandOutput::CredentialStatuses { account_ids }) =
             self.engine.dispatch(Command::ListCredentialStatuses)
         {
-            self.state.configured_credential_ids = account_ids.into_iter().collect();
+            let set: std::collections::BTreeSet<String> = account_ids.into_iter().collect();
+            self.state.enrichment_api_key_configured =
+                set.contains(contactscraft_engine::ENRICHMENT_SEARCH_CREDENTIAL_ID);
+            self.state.configured_credential_ids = set;
+        }
+        if let Ok(CommandOutput::EnrichmentSuggestions(items)) = self
+            .engine
+            .dispatch(Command::ListEnrichmentSuggestions { contact_id: None })
+        {
+            self.state.enrichment_suggestions = items;
         }
         if let Ok(CommandOutput::Duplicates { clusters }) =
             self.engine.dispatch(Command::ScanDuplicates)
@@ -886,6 +961,27 @@ impl ContactsCraftApp {
                     self.open_modal(ActiveModal::ConflictResolution(Some(conflict_id)));
                 }
                 InspectorAction::OpenSmartFill => self.open_modal(ActiveModal::SmartFill),
+                InspectorAction::EnrichContact(contact_id) => {
+                    self.state.enrichment_running_for = Some(contact_id);
+                    self.pending_host_actions
+                        .push(HostAction::EnrichContact { contact_id });
+                }
+                InspectorAction::AcceptEnrichmentSuggestion(suggestion_id) => {
+                    match self.dispatch(Command::AcceptEnrichmentSuggestion { suggestion_id }) {
+                        Ok(CommandOutput::EnrichmentSuggestionApplied { contact, .. }) => {
+                            self.state.inspector = Some(ContactDraft::from_contact(&contact));
+                            self.notify("Applied enrichment suggestion");
+                        }
+                        Ok(_) => {}
+                        Err(err) => self.notify(err.to_string()),
+                    }
+                }
+                InspectorAction::DismissEnrichmentSuggestion(suggestion_id) => {
+                    match self.dispatch(Command::DismissEnrichmentSuggestion { suggestion_id }) {
+                        Ok(_) => self.notify("Dismissed suggestion"),
+                        Err(err) => self.notify(err.to_string()),
+                    }
+                }
                 InspectorAction::Close => {
                     self.state.inspector = self.state.inspector_pending_draft.take();
                     self.state.inspector_discard_confirm = false;

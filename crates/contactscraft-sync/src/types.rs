@@ -110,6 +110,8 @@ pub enum ProviderCredentials {
     },
     /// Local OS-managed address book permissions (no stored secret token).
     LocalOs,
+    /// Single API key (e.g. optional BYOK search provider).
+    ApiKey { key: String },
 }
 
 impl ProviderCredentials {
@@ -133,7 +135,7 @@ impl ProviderCredentials {
                         .is_some_and(|rt| !rt.trim().is_empty()),
                 }
             }
-            Self::AppPassword { .. } | Self::LocalOs => false,
+            Self::AppPassword { .. } | Self::LocalOs | Self::ApiKey { .. } => false,
         }
     }
 
@@ -142,7 +144,7 @@ impl ProviderCredentials {
     pub fn access_token(&self) -> Option<&str> {
         match self {
             Self::OAuth2 { access_token, .. } => Some(access_token.as_str()),
-            Self::AppPassword { .. } | Self::LocalOs => None,
+            Self::AppPassword { .. } | Self::LocalOs | Self::ApiKey { .. } => None,
         }
     }
 }

@@ -6,16 +6,24 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use contactscraft_core::ProviderKind;
+use contactscraft_core::{
+    ByokSearchProvider, EnrichmentSuggestion, ProviderKind, extract_work_domain,
+};
 use contactscraft_engine::{
-    Command, CommandOutput, CredentialStore, DesktopCredentialStore, Engine,
-    InMemoryCredentialStore,
+    Command, CommandOutput, CredentialStore, DesktopCredentialStore,
+    ENRICHMENT_SEARCH_CREDENTIAL_ID, Engine, InMemoryCredentialStore,
 };
 use contactscraft_sync::{
-    LoopbackOAuthListener, PkcePair, ProviderCredentials, TokenExchangeParams,
-    build_google_auth_url, build_m365_auth_url, build_oauth_http_client, exchange_oauth_code,
-    fetch_latest_github_release, fetch_oauth_email, oauth_token_url, poll_nextcloud_login_flow,
-    revoke_nextcloud_app_password, start_nextcloud_login_flow,
+    ByokSearchConfig, DomainMetadata, DownloadedUpdate, EnrichmentCacheEntry, GITHUB_API_BASE,
+    GRAVATAR_API_BASE, GithubReleaseInfo, GravatarProfile, LoopbackOAuthListener, PkcePair,
+    ProviderCredentials, ReleaseAsset, TokenExchangeParams, build_enrichment_http_client,
+    build_google_auth_url, build_local_llm_http_client, build_m365_auth_url,
+    build_oauth_http_client, build_updater_http_client, detect_local_llm,
+    download_and_verify_release_asset, exchange_oauth_code, fetch_byok_search_suggestions,
+    fetch_domain_metadata, fetch_expected_sha256, fetch_gravatar_profile,
+    fetch_latest_release_info, fetch_oauth_email, gravatar_email_hash, oauth_token_url,
+    poll_nextcloud_login_flow, revoke_nextcloud_app_password, start_nextcloud_login_flow,
+    suggestions_from_domain_metadata, suggestions_from_gravatar,
 };
 
 /// Parameters to run an interactive PKCE browser OAuth2 sign-in flow.
@@ -45,6 +53,19 @@ pub enum BackgroundSyncCommand {
         server_url: String,
     },
     CheckForUpdates,
+    DownloadUpdate {
+        latest: String,
+        asset_name: String,
+        asset_url: String,
+        checksums_url: Option<String>,
+        dest_dir: PathBuf,
+    },
+    EnrichContact {
+        contact_id: uuid::Uuid,
+        search_provider: ByokSearchProvider,
+        searxng_url: String,
+    },
+    ProbeLocalLlm,
     Shutdown,
 }
 
@@ -58,7 +79,11 @@ pub enum BackgroundSyncEvent {
         threshold: usize,
         provider: Option<String>,
     },
-    UpdateCheckFinished(Result<(String, String), String>),
+    UpdateCheckFinished(Result<GithubReleaseInfo, String>),
+    UpdateDownloaded {
+        latest: String,
+        result: Result<DownloadedUpdate, String>,
+    },
     Error(String),
     OpenUrl(String),
     OAuthCompleted {
@@ -66,6 +91,15 @@ pub enum BackgroundSyncEvent {
         message: String,
     },
     OAuthFailed(String),
+    EnrichmentCompleted {
+        contact_id: uuid::Uuid,
+        message: String,
+    },
+    EnrichmentFailed {
+        contact_id: uuid::Uuid,
+        error: String,
+    },
+    LocalLlmDetected(Option<String>),
 }
 
 /// Handle controlling the background sync thread.
@@ -153,16 +187,85 @@ impl BackgroundSyncHandle {
                             last_auto_sync = Some(Utc::now());
                         }
                         Ok(BackgroundSyncCommand::CheckForUpdates) => {
-                            let res = rt
-                                .block_on(fetch_latest_github_release(
-                                    "KernelJock/ContactsCraft",
-                                    concat!("ContactsCraft/", env!("CARGO_PKG_VERSION")),
-                                ))
+                            let res = build_updater_http_client()
+                                .and_then(|c| {
+                                    rt.block_on(fetch_latest_release_info(
+                                        &c,
+                                        GITHUB_API_BASE,
+                                        "TheronSmash/ContactsCraft",
+                                    ))
+                                })
                                 .map_err(|e| e.to_string());
                             emit_event(
                                 &evt_tx,
                                 &egui_ctx,
                                 BackgroundSyncEvent::UpdateCheckFinished(res),
+                            );
+                        }
+                        Ok(BackgroundSyncCommand::DownloadUpdate {
+                            latest,
+                            asset_name,
+                            asset_url,
+                            checksums_url,
+                            dest_dir,
+                        }) => {
+                            let res = (|| -> Result<DownloadedUpdate, String> {
+                                let client =
+                                    build_updater_http_client().map_err(|e| e.to_string())?;
+                                let expected_sha = match checksums_url.as_deref() {
+                                    Some(url) => rt
+                                        .block_on(fetch_expected_sha256(&client, url, &asset_name))
+                                        .ok()
+                                        .flatten(),
+                                    None => None,
+                                };
+                                let asset = ReleaseAsset {
+                                    name: asset_name,
+                                    download_url: asset_url,
+                                    size_bytes: 0,
+                                };
+                                rt.block_on(download_and_verify_release_asset(
+                                    &client,
+                                    &asset,
+                                    &dest_dir,
+                                    expected_sha.as_deref(),
+                                ))
+                                .map_err(|e| e.to_string())
+                            })();
+                            emit_event(
+                                &evt_tx,
+                                &egui_ctx,
+                                BackgroundSyncEvent::UpdateDownloaded {
+                                    latest,
+                                    result: res,
+                                },
+                            );
+                        }
+                        Ok(BackgroundSyncCommand::EnrichContact {
+                            contact_id,
+                            search_provider,
+                            searxng_url,
+                        }) => {
+                            let ctx = SyncJobCtx {
+                                rt: &rt,
+                                db_path: &db_path,
+                                backup_dir: &backup_dir,
+                                creds_path: &creds_path,
+                                use_keychain,
+                                evt_tx: &evt_tx,
+                                egui_ctx: &egui_ctx,
+                            };
+                            run_enrich_contact_once(&ctx, contact_id, search_provider, searxng_url);
+                        }
+                        Ok(BackgroundSyncCommand::ProbeLocalLlm) => {
+                            let label = build_local_llm_http_client()
+                                .ok()
+                                .and_then(|c| rt.block_on(detect_local_llm(&c)))
+                                .map(|r| r.display_label());
+                            emit_event(
+                                &evt_tx,
+                                &egui_ctx,
+                                BackgroundSyncEvent::LocalLlmDetected(label),
                             );
                         }
                         Ok(BackgroundSyncCommand::StartNextcloudLogin {
@@ -313,6 +416,44 @@ impl BackgroundSyncHandle {
     /// Check GitHub Releases for a newer version of ContactsCraft.
     pub fn check_for_updates(&self) {
         let _ = self.tx.send(BackgroundSyncCommand::CheckForUpdates);
+    }
+
+    /// Download and SHA-256 verify a GitHub Release installer asset in the background.
+    pub fn download_update(
+        &self,
+        latest: String,
+        asset_name: String,
+        asset_url: String,
+        checksums_url: Option<String>,
+        dest_dir: PathBuf,
+    ) {
+        let _ = self.tx.send(BackgroundSyncCommand::DownloadUpdate {
+            latest,
+            asset_name,
+            asset_url,
+            checksums_url,
+            dest_dir,
+        });
+    }
+
+    /// Run zero-cost enrichment (domain inference, cached Gravatar & domain metadata, optional
+    /// BYOK search) for a single contact on the background worker.
+    pub fn enrich_contact(
+        &self,
+        contact_id: uuid::Uuid,
+        search_provider: ByokSearchProvider,
+        searxng_url: String,
+    ) {
+        let _ = self.tx.send(BackgroundSyncCommand::EnrichContact {
+            contact_id,
+            search_provider,
+            searxng_url,
+        });
+    }
+
+    /// Run a non-blocking loopback probe for Ollama, LM Studio, or Microsoft Foundry Local.
+    pub fn probe_local_llm(&self) {
+        let _ = self.tx.send(BackgroundSyncCommand::ProbeLocalLlm);
     }
 
     /// Poll all pending background sync events without blocking the UI thread.
@@ -744,4 +885,188 @@ fn run_sync_once(ctx: &SyncJobCtx<'_>, provider: Option<String>, force: bool) {
             );
         }
     }
+}
+
+fn run_enrich_contact_once(
+    ctx: &SyncJobCtx<'_>,
+    contact_id: uuid::Uuid,
+    search_provider: ByokSearchProvider,
+    searxng_url: String,
+) {
+    let mut engine = match Engine::open(
+        ctx.db_path,
+        ctx.backup_dir.to_path_buf(),
+        None,
+        Box::new(open_desktop_creds(ctx.creds_path, ctx.use_keychain)),
+    ) {
+        Ok(e) => e,
+        Err(err) => {
+            emit_event(
+                ctx.evt_tx,
+                ctx.egui_ctx,
+                BackgroundSyncEvent::EnrichmentFailed {
+                    contact_id,
+                    error: err.to_string(),
+                },
+            );
+            return;
+        }
+    };
+
+    let _ = engine.dispatch(Command::GenerateLocalEnrichmentSuggestions);
+
+    let contact = match engine.dispatch(Command::GetContact { id: contact_id }) {
+        Ok(CommandOutput::Contact(c)) => *c,
+        Ok(_) | Err(_) => {
+            emit_event(
+                ctx.evt_tx,
+                ctx.egui_ctx,
+                BackgroundSyncEvent::EnrichmentFailed {
+                    contact_id,
+                    error: "Contact not found".to_owned(),
+                },
+            );
+            return;
+        }
+    };
+
+    let client = match build_enrichment_http_client() {
+        Ok(c) => c,
+        Err(err) => {
+            emit_event(
+                ctx.evt_tx,
+                ctx.egui_ctx,
+                BackgroundSyncEvent::EnrichmentFailed {
+                    contact_id,
+                    error: err.to_string(),
+                },
+            );
+            return;
+        }
+    };
+
+    let now = Utc::now();
+    let mut gathered: Vec<EnrichmentSuggestion> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    // 1. Gravatar public JSON lookup (30-day cache for both hits and 404 misses).
+    if let Some(email) = contact
+        .emails
+        .iter()
+        .map(|e| e.email.trim())
+        .find(|s| !s.is_empty())
+    {
+        let cache_key = format!("gravatar:{}", gravatar_email_hash(email));
+        let cached = engine.get_enrichment_cache(&cache_key).ok().flatten();
+        let profile_opt = if let Some(entry) = cached.filter(|e| e.is_fresh(now)) {
+            entry
+                .payload_json
+                .as_deref()
+                .and_then(GravatarProfile::from_cache_json)
+        } else {
+            match ctx
+                .rt
+                .block_on(fetch_gravatar_profile(&client, GRAVATAR_API_BASE, email))
+            {
+                Ok(found) => {
+                    let payload_json = found.as_ref().and_then(GravatarProfile::to_cache_json);
+                    let _ = engine.put_enrichment_cache(&EnrichmentCacheEntry {
+                        cache_key,
+                        payload_json,
+                        fetched_at: now,
+                    });
+                    found
+                }
+                Err(err) => {
+                    warnings.push(err.to_string());
+                    None
+                }
+            }
+        };
+        if let Some(profile) = profile_opt {
+            gathered.extend(suggestions_from_gravatar(&contact, &profile, now));
+        }
+    }
+
+    // 2. Corporate work domain metadata (30-day cache for both hits and 404 misses).
+    if let Some(domain) = extract_work_domain(&contact) {
+        let cache_key = format!("domain:{domain}");
+        let cached = engine.get_enrichment_cache(&cache_key).ok().flatten();
+        let meta_opt = if let Some(entry) = cached.filter(|e| e.is_fresh(now)) {
+            entry
+                .payload_json
+                .as_deref()
+                .and_then(DomainMetadata::from_cache_json)
+        } else {
+            let url = format!("https://{domain}");
+            match ctx.rt.block_on(fetch_domain_metadata(&client, &url)) {
+                Ok(found) => {
+                    let payload_json = found.as_ref().and_then(DomainMetadata::to_cache_json);
+                    let _ = engine.put_enrichment_cache(&EnrichmentCacheEntry {
+                        cache_key,
+                        payload_json,
+                        fetched_at: now,
+                    });
+                    found
+                }
+                Err(err) => {
+                    warnings.push(err.to_string());
+                    None
+                }
+            }
+        };
+        if let Some(meta) = meta_opt {
+            gathered.extend(suggestions_from_domain_metadata(
+                &contact, &domain, &meta, now,
+            ));
+        }
+    }
+
+    // 3. Optional BYOK free-tier search API for LinkedIn profile title/company.
+    if search_provider != ByokSearchProvider::Disabled {
+        let api_key = open_desktop_creds(ctx.creds_path, ctx.use_keychain)
+            .get(ENRICHMENT_SEARCH_CREDENTIAL_ID)
+            .ok()
+            .flatten()
+            .and_then(|creds| match creds {
+                ProviderCredentials::ApiKey { key } => Some(key),
+                _ => None,
+            });
+        let config = ByokSearchConfig {
+            provider: search_provider,
+            api_key,
+            searxng_url: (!searxng_url.trim().is_empty()).then_some(searxng_url),
+            brave_base_url: None,
+            tinysearch_base_url: None,
+        };
+        match ctx.rt.block_on(fetch_byok_search_suggestions(
+            &client, &config, &contact, now,
+        )) {
+            Ok(items) => gathered.extend(items),
+            Err(err) => warnings.push(err.to_string()),
+        }
+    }
+
+    let added = match engine.dispatch(Command::SaveEnrichmentSuggestions {
+        suggestions: gathered,
+    }) {
+        Ok(CommandOutput::EnrichmentUpdated { generated, .. }) => generated,
+        _ => 0,
+    };
+
+    let msg = if added > 0 {
+        format!("Found {added} new enrichment suggestion(s)")
+    } else if let Some(first_warn) = warnings.first() {
+        format!("Enrichment finished with note: {first_warn}")
+    } else {
+        "Enrichment complete — no new suggestions".to_owned()
+    };
+    emit_event(
+        ctx.evt_tx,
+        ctx.egui_ctx,
+        BackgroundSyncEvent::EnrichmentCompleted {
+            contact_id,
+            message: msg,
+        },
+    );
 }

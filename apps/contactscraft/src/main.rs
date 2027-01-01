@@ -45,6 +45,22 @@ struct DesktopShell {
     logs_dir: PathBuf,
 }
 
+fn open_file_in_os(path: &std::path::Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("installer file not found: {}", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(path)
+        .spawn()
+        .map_err(|e| format!("failed opening installer: {e}"))?;
+    Ok(())
+}
+
 fn open_directory_in_os(path: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|e| format!("failed creating folder: {e}"))?;
     #[cfg(target_os = "macos")]
@@ -240,6 +256,38 @@ impl DesktopShell {
                     self.app.set_update_check_checking();
                     self.bg_sync.check_for_updates();
                 }
+                HostAction::DownloadUpdate {
+                    latest,
+                    asset_name,
+                    asset_url,
+                    checksums_url,
+                } => {
+                    let dest_dir = self.data_dir.join("updates");
+                    self.app
+                        .set_update_downloading(latest.clone(), asset_name.clone());
+                    self.bg_sync.download_update(
+                        latest,
+                        asset_name,
+                        asset_url,
+                        checksums_url,
+                        dest_dir,
+                    );
+                }
+                HostAction::OpenDownloadedUpdate(path) => {
+                    if let Err(err) = open_file_in_os(std::path::Path::new(&path)) {
+                        logging::log_error(&err);
+                        self.app.notify(err);
+                    }
+                }
+                HostAction::EnrichContact { contact_id } => {
+                    let provider = self.app.ui_state().enrichment_search_provider;
+                    let searxng_url = self.app.ui_state().enrichment_searxng_url.clone();
+                    self.bg_sync
+                        .enrich_contact(contact_id, provider, searxng_url);
+                }
+                HostAction::ProbeLocalLlm => {
+                    self.bg_sync.probe_local_llm();
+                }
             }
         }
     }
@@ -306,8 +354,46 @@ impl DesktopShell {
                     ));
                 }
                 BackgroundSyncEvent::UpdateCheckFinished(result) => {
-                    self.app.set_update_check_result(result);
+                    let mapped = result.map(|info| {
+                        let (asset_name, asset_url) = contactscraft_sync::select_platform_asset(
+                            &info,
+                            contactscraft_sync::TargetPlatform::current(),
+                        )
+                        .map_or((None, None), |a| {
+                            (Some(a.name.clone()), Some(a.download_url.clone()))
+                        });
+                        contactscraft_ui::state::UpdateReleaseSummary {
+                            latest: info.tag_name,
+                            url: info.html_url,
+                            asset_name,
+                            asset_url,
+                            checksums_url: info.checksums_url,
+                            release_notes: info.release_notes,
+                        }
+                    });
+                    self.app.set_update_release_result(mapped);
                 }
+                BackgroundSyncEvent::UpdateDownloaded { latest, result } => match result {
+                    Ok(downloaded) => {
+                        let path_str = downloaded.file_path.display().to_string();
+                        self.app.set_update_downloaded(
+                            latest.clone(),
+                            Ok((
+                                path_str,
+                                downloaded.sha256_hex,
+                                downloaded.verified_checksum,
+                            )),
+                        );
+                        self.app.notify(format!(
+                            "Update {latest} downloaded — open Help → About to install"
+                        ));
+                    }
+                    Err(err) => {
+                        logging::log_error(&format!("Update download failed: {err}"));
+                        self.app.set_update_downloaded(latest, Err(err.clone()));
+                        self.app.notify(format!("Update download failed: {err}"));
+                    }
+                },
                 BackgroundSyncEvent::Error(err) => {
                     self.app.set_syncing_target(None);
                     self.app.reload();
@@ -328,6 +414,25 @@ impl DesktopShell {
                 BackgroundSyncEvent::OAuthFailed(err) => {
                     self.app.set_oauth_in_progress(None);
                     self.app.notify(err);
+                }
+                BackgroundSyncEvent::EnrichmentCompleted {
+                    contact_id,
+                    message,
+                } => {
+                    if self.app.ui_state().enrichment_running_for == Some(contact_id) {
+                        self.app.set_enrichment_running(None);
+                    }
+                    self.app.reload();
+                    self.app.notify(message);
+                }
+                BackgroundSyncEvent::EnrichmentFailed { contact_id, error } => {
+                    if self.app.ui_state().enrichment_running_for == Some(contact_id) {
+                        self.app.set_enrichment_running(None);
+                    }
+                    self.app.notify(format!("Enrichment failed: {error}"));
+                }
+                BackgroundSyncEvent::LocalLlmDetected(label) => {
+                    self.app.set_detected_local_llm(label);
                 }
             }
         }
@@ -506,6 +611,12 @@ fn main() -> ExitCode {
                 use_keychain,
                 egui_ctx: cc.egui_ctx.clone(),
             });
+            if app.ui_state().local_llm_enabled {
+                bg_sync.probe_local_llm();
+            }
+            if app.ui_state().auto_check_updates {
+                bg_sync.check_for_updates();
+            }
             let tray = DesktopTray::try_new();
             app.set_runtime_info(RuntimeInfo {
                 tray_active: tray.is_some(),

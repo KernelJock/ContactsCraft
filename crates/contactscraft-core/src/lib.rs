@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod dedupe;
+pub mod enrichment;
 pub mod model;
 pub mod normalize;
 pub mod planner;
@@ -20,6 +21,11 @@ pub use audit::{
 pub use dedupe::{
     ExactMergeResult, HygieneFixOutcome, IgnoredPairs, MergeFieldOverrides, MergeOutcome,
     apply_hygiene_fix, find_duplicates, find_hygiene_issues, merge_all_exact, merge_contacts,
+};
+pub use enrichment::{
+    ByokSearchProvider, EnrichmentField, EnrichmentSource, EnrichmentStatus, EnrichmentSuggestion,
+    apply_enrichment_suggestion, extract_work_domain, generate_domain_propagation_suggestions,
+    is_consumer_email_domain, parse_linkedin_serp_result,
 };
 pub use model::{
     AccountConfig, AccountHealthStatus, AccountProfile, AddressEntry, BackupProvider, BackupReason,

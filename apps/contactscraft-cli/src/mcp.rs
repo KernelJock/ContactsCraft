@@ -9,7 +9,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use contactscraft_core::{
     BackupProvider, BackupReason, CanonicalContact, ContactProfile, EmailEntry, GroupProviderKind,
-    HygieneIssueType, MergeFieldOverrides, PhoneEntry, SmartFilter,
+    HygieneIssueType, MergeFieldOverrides, PhoneEntry, SmartFilter, contact_display_name,
+    extract_work_domain,
 };
 use contactscraft_engine::{Command, CommandOutput, ConflictResolution, Engine, ExportFormat};
 use serde_json::{Value, json};
@@ -437,6 +438,15 @@ fn sync_and_maintenance_tools() -> Vec<Value> {
             "list_activity",
             "List redacted audit/activity events.",
             json!({ "type": "object", "properties": { "limit": { "type": "integer" } } }),
+        ),
+        ro_tool(
+            "get_enrichment_context",
+            "Return contact summary, work domain, domain peers, and stored enrichment suggestions.",
+            json!({
+                "type": "object",
+                "required": ["contact_id"],
+                "properties": { "contact_id": { "type": "string" } }
+            }),
         ),
     ]
 }
@@ -880,19 +890,24 @@ fn apply_contact_patch(contact: &mut CanonicalContact, args: &Value) -> Result<(
 
 async fn execute_tool_call(engine: &mut Engine, tool_name: &str, args: &Value) -> Value {
     let result = if tool_name == "patch_contact" {
-        execute_patch_contact(engine, args).await
+        execute_patch_contact(engine, args)
+            .await
+            .and_then(|out| serde_json::to_value(out).map_err(|e| e.to_string()))
+    } else if tool_name == "get_enrichment_context" {
+        execute_get_enrichment_context(engine, args).await
     } else {
         match map_tool_to_command(tool_name, args) {
             Ok(cmd) => engine
                 .dispatch_async(cmd)
                 .await
-                .map_err(|err| err.to_string()),
+                .map_err(|err| err.to_string())
+                .and_then(|out| serde_json::to_value(out).map_err(|e| e.to_string())),
             Err(err_msg) => Err(err_msg),
         }
     };
     match result {
-        Ok(out) => {
-            let text = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_owned());
+        Ok(value) => {
+            let text = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned());
             json!({
                 "content": [{ "type": "text", "text": text }],
                 "isError": false
@@ -903,6 +918,68 @@ async fn execute_tool_call(engine: &mut Engine, tool_name: &str, args: &Value) -
             "isError": true
         }),
     }
+}
+
+async fn execute_get_enrichment_context(
+    engine: &mut Engine,
+    args: &Value,
+) -> Result<Value, String> {
+    let contact_id = req_uuid(args, "contact_id")?;
+    let target = match engine
+        .dispatch_async(Command::GetContact { id: contact_id })
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        CommandOutput::Contact(c) => *c,
+        _ => return Err(format!("contact '{contact_id}' not found")),
+    };
+    let work_domain = extract_work_domain(&target);
+    let peers: Vec<Value> = match (
+        work_domain.as_deref(),
+        engine
+            .dispatch_async(Command::ListContacts {
+                query: None,
+                group_id: None,
+                profile: None,
+            })
+            .await,
+    ) {
+        (Some(domain), Ok(CommandOutput::Contacts { contacts })) => contacts
+            .into_iter()
+            .filter(|c| c.id != contact_id && extract_work_domain(c).as_deref() == Some(domain))
+            .map(|c| {
+                json!({
+                    "id": c.id.to_string(),
+                    "name": contact_display_name(&c),
+                    "company": c.company,
+                    "title": c.title,
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let suggestions = match engine
+        .dispatch_async(Command::ListEnrichmentSuggestions {
+            contact_id: Some(contact_id),
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        CommandOutput::EnrichmentSuggestions(items) => items,
+        _ => Vec::new(),
+    };
+    Ok(json!({
+        "contact": {
+            "id": target.id.to_string(),
+            "name": contact_display_name(&target),
+            "company": target.company,
+            "title": target.title,
+            "emails": target.emails.iter().map(|e| e.email.as_str()).collect::<Vec<_>>(),
+        },
+        "work_domain": work_domain,
+        "domain_peers": peers,
+        "suggestions": suggestions,
+    }))
 }
 
 async fn execute_patch_contact(engine: &mut Engine, args: &Value) -> Result<CommandOutput, String> {
@@ -1064,4 +1141,186 @@ pub async fn serve_stdio(mut engine: Engine) -> Result<(), Box<dyn std::error::E
         }
     }
     Ok(())
+}
+
+/// Serve JSON-RPC 2.0 MCP requests over loopback-only Streamable HTTP (`POST /mcp`).
+pub async fn serve_http(engine: Engine, bind_addr: std::net::SocketAddr) -> Result<(), String> {
+    if !bind_addr.ip().is_loopback() {
+        return Err(format!(
+            "refusing to bind MCP HTTP endpoint to non-loopback address {bind_addr}"
+        ));
+    }
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .map_err(|e| format!("failed binding MCP HTTP listener on {bind_addr}: {e}"))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| format!("failed reading bound MCP HTTP address: {e}"))?;
+    eprintln!("ContactsCraft MCP HTTP listening on http://{local_addr}/mcp");
+
+    let shared_engine = std::sync::Arc::new(tokio::sync::Mutex::new(engine));
+    loop {
+        let (stream, _peer) = listener
+            .accept()
+            .await
+            .map_err(|e| format!("MCP HTTP accept failed: {e}"))?;
+        let eng = std::sync::Arc::clone(&shared_engine);
+        tokio::spawn(async move {
+            let _ = handle_http_connection(stream, eng).await;
+        });
+    }
+}
+
+async fn write_http_response(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    if !body.is_empty() {
+        stream.write_all(body).await?;
+    }
+    stream.flush().await?;
+    let _ = stream.shutdown().await;
+    Ok(())
+}
+
+async fn handle_http_connection(
+    mut stream: tokio::net::TcpStream,
+    engine: std::sync::Arc<tokio::sync::Mutex<Engine>>,
+) -> std::io::Result<()> {
+    const MAX_HEADER_BYTES: usize = 32 * 1024;
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            return write_http_response(
+                &mut stream,
+                "413 Payload Too Large",
+                "text/plain",
+                b"headers too large",
+            )
+            .await;
+        }
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let mut req_parts = request_line.split_whitespace();
+    let method = req_parts.next().unwrap_or_default();
+    let target = req_parts.next().unwrap_or_default();
+    let path = target.split('?').next().unwrap_or(target);
+
+    if path != "/mcp" {
+        return write_http_response(&mut stream, "404 Not Found", "text/plain", b"not found").await;
+    }
+    if method != "POST" {
+        return write_http_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"method not allowed",
+        )
+        .await;
+    }
+
+    let mut content_length: usize = 0;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            match val.trim().parse::<u64>() {
+                Ok(n) if n <= MAX_MCP_LINE_BYTES => {
+                    content_length = usize::try_from(n).unwrap_or(0);
+                }
+                Ok(_) => {
+                    return write_http_response(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        "text/plain",
+                        b"request body exceeds 2 MiB limit",
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"invalid Content-Length",
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    let body_start = header_end + 4;
+    let mut body = buf[body_start..].to_vec();
+    if body.len() as u64 > MAX_MCP_LINE_BYTES {
+        return write_http_response(
+            &mut stream,
+            "413 Payload Too Large",
+            "text/plain",
+            b"request body exceeds 2 MiB limit",
+        )
+        .await;
+    }
+    while body.len() < content_length {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        if (body.len() + n) as u64 > MAX_MCP_LINE_BYTES {
+            return write_http_response(
+                &mut stream,
+                "413 Payload Too Large",
+                "text/plain",
+                b"request body exceeds 2 MiB limit",
+            )
+            .await;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    if content_length > 0 && body.len() > content_length {
+        body.truncate(content_length);
+    }
+
+    let req: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("parse error: {err}") }
+            });
+            let bytes = serde_json::to_vec(&err_resp).unwrap_or_default();
+            return write_http_response(&mut stream, "400 Bad Request", "application/json", &bytes)
+                .await;
+        }
+    };
+
+    let mut guard = engine.lock().await;
+    match handle_request(&mut guard, &req).await {
+        Some(resp) => {
+            let bytes = serde_json::to_vec(&resp).unwrap_or_default();
+            write_http_response(&mut stream, "200 OK", "application/json", &bytes).await
+        }
+        None => write_http_response(&mut stream, "202 Accepted", "application/json", &[]).await,
+    }
 }

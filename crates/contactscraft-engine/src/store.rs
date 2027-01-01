@@ -8,11 +8,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use contactscraft_core::{
     AccountConfig, CanonicalContact, ContactGroup, DeletedContactTombstone, DeletedGroupTombstone,
-    IgnoredPairs, SmartFilter,
+    EnrichmentField, EnrichmentSource, EnrichmentStatus, EnrichmentSuggestion, IgnoredPairs,
+    SmartFilter,
 };
-use contactscraft_sync::{HubState, SyncConflict};
+use contactscraft_sync::{EnrichmentCacheEntry, HubState, SyncConflict};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
+use uuid::Uuid;
 
 use crate::commands::{ActivityEvent, EngineError};
 
@@ -31,6 +33,7 @@ pub struct LoadedWorkspace {
     pub smart_filters: Vec<SmartFilter>,
     pub ignored_pairs: IgnoredPairs,
     pub activity_log: Vec<ActivityEvent>,
+    pub enrichment_suggestions: Vec<EnrichmentSuggestion>,
 }
 
 /// SQLite-backed canonical storage engine.
@@ -91,6 +94,22 @@ CREATE TABLE IF NOT EXISTS sync_lease (
 CREATE TABLE IF NOT EXISTS sync_conflicts (
     id TEXT PRIMARY KEY,
     json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS enrichment_suggestions (
+    id TEXT PRIMARY KEY,
+    contact_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    suggested_value TEXT NOT NULL,
+    source TEXT NOT NULL,
+    confidence INTEGER NOT NULL,
+    fetched_at TEXT NOT NULL,
+    status TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_enrichment_contact ON enrichment_suggestions(contact_id);
+CREATE TABLE IF NOT EXISTS enrichment_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT,
+    fetched_at TEXT NOT NULL
 );
 "#;
 
@@ -282,6 +301,8 @@ impl HubStore {
             }
         }
 
+        let enrichment_suggestions = self.load_enrichment_suggestions()?;
+
         Ok(LoadedWorkspace {
             hub: HubState {
                 contacts,
@@ -295,6 +316,7 @@ impl HubStore {
             smart_filters,
             ignored_pairs,
             activity_log,
+            enrichment_suggestions,
         })
     }
 
@@ -463,5 +485,173 @@ impl HubStore {
             groups_imported,
             accounts_imported,
         })
+    }
+
+    /// Load all persisted enrichment suggestions newest-first.
+    pub fn load_enrichment_suggestions(&self) -> Result<Vec<EnrichmentSuggestion>, EngineError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, contact_id, field, suggested_value, source, confidence, fetched_at, status \
+                 FROM enrichment_suggestions ORDER BY fetched_at DESC",
+            )
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id_s, cid_s, field_s, value, source_s, conf, fetched_s, status_s) =
+                row.map_err(|e| EngineError::Storage(e.to_string()))?;
+            let (Ok(id), Ok(contact_id), Some(field), Some(source), Ok(fetched_at), Some(status)) = (
+                Uuid::parse_str(&id_s),
+                Uuid::parse_str(&cid_s),
+                EnrichmentField::from_str_lossy(&field_s),
+                EnrichmentSource::from_str_lossy(&source_s),
+                DateTime::parse_from_rfc3339(&fetched_s).map(|dt| dt.with_timezone(&Utc)),
+                EnrichmentStatus::from_str_lossy(&status_s),
+            ) else {
+                continue;
+            };
+            out.push(EnrichmentSuggestion {
+                id,
+                contact_id,
+                field,
+                suggested_value: value,
+                source,
+                confidence: conf.clamp(0, 100) as u8,
+                fetched_at,
+                status,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Insert new enrichment suggestions, skipping any whose `(contact_id, field, value)`
+    /// already exists in any status (`pending`, `accepted`, or `dismissed`).
+    pub fn upsert_enrichment_suggestions(
+        &mut self,
+        suggestions: &[EnrichmentSuggestion],
+    ) -> Result<usize, EngineError> {
+        let existing = self.load_enrichment_suggestions()?;
+        let mut seen: HashSet<(Uuid, EnrichmentField, String)> = existing
+            .iter()
+            .map(EnrichmentSuggestion::dedupe_key)
+            .collect();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO enrichment_suggestions \
+                     (id, contact_id, field, suggested_value, source, confidence, fetched_at, status) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(|e| EngineError::Storage(e.to_string()))?;
+            for s in suggestions {
+                if !seen.insert(s.dedupe_key()) {
+                    continue;
+                }
+                stmt.execute(params![
+                    s.id.to_string(),
+                    s.contact_id.to_string(),
+                    s.field.as_str(),
+                    s.suggested_value.trim(),
+                    s.source.as_str(),
+                    i64::from(s.confidence),
+                    s.fetched_at.to_rfc3339(),
+                    s.status.as_str(),
+                ])
+                .map_err(|e| EngineError::Storage(e.to_string()))?;
+                inserted += 1;
+            }
+        }
+        tx.commit()
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(inserted)
+    }
+
+    /// Update the lifecycle status of a persisted enrichment suggestion.
+    pub fn update_enrichment_suggestion_status(
+        &mut self,
+        id: Uuid,
+        status: EnrichmentStatus,
+    ) -> Result<bool, EngineError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE enrichment_suggestions SET status = ?2 WHERE id = ?1",
+                params![id.to_string(), status.as_str()],
+            )
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(changed > 0)
+    }
+
+    /// Read a cached enrichment lookup payload (or negative `404` entry) by key.
+    pub fn get_enrichment_cache(
+        &self,
+        key: &str,
+    ) -> Result<Option<EnrichmentCacheEntry>, EngineError> {
+        match self.conn.query_row(
+            "SELECT cache_key, payload_json, fetched_at FROM enrichment_cache WHERE cache_key = ?1",
+            params![key],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        ) {
+            Ok((cache_key, payload_json, fetched_s)) => {
+                let Ok(fetched_at) =
+                    DateTime::parse_from_rfc3339(&fetched_s).map(|dt| dt.with_timezone(&Utc))
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(EnrichmentCacheEntry {
+                    cache_key,
+                    payload_json,
+                    fetched_at,
+                }))
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(EngineError::Storage(e.to_string())),
+        }
+    }
+
+    /// Store or refresh a cached enrichment lookup result (or `None` for negative `404` caching).
+    pub fn put_enrichment_cache(
+        &mut self,
+        entry: &EnrichmentCacheEntry,
+    ) -> Result<(), EngineError> {
+        self.conn
+            .execute(
+                "INSERT INTO enrichment_cache (cache_key, payload_json, fetched_at) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(cache_key) DO UPDATE SET \
+                 payload_json = excluded.payload_json, fetched_at = excluded.fetched_at",
+                params![
+                    entry.cache_key,
+                    entry.payload_json,
+                    entry.fetched_at.to_rfc3339()
+                ],
+            )
+            .map_err(|e| EngineError::Storage(e.to_string()))?;
+        Ok(())
     }
 }

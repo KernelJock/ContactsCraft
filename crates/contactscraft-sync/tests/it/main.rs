@@ -3691,3 +3691,379 @@ async fn carddav_and_nextcloud_reject_remote_plaintext_http()
     assert!(err.to_string().contains("https://"));
     Ok(())
 }
+
+#[tokio::test]
+async fn enrichment_gravatar_domain_metadata_and_byok_search_mock_http()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_core::{ByokSearchProvider, EnrichmentField, EnrichmentSource};
+    use contactscraft_sync::{
+        ByokSearchConfig, build_enrichment_http_client, fetch_byok_search_suggestions,
+        fetch_domain_metadata, fetch_gravatar_profile, gravatar_email_hash,
+    };
+
+    let expected_hash = gravatar_email_hash("Ada@Acme.Example ");
+    let (base, _seen) = spawn_mock_server(move |method, path| {
+        if method != "GET" {
+            return (405, "text/plain".to_owned(), String::new(), Vec::new());
+        }
+        if path == format!("/{expected_hash}.json") {
+            let body = serde_json::json!({
+                "entry": [{
+                    "displayName": "Ada Lovelace",
+                    "job_title": "Principal Engineer",
+                    "company": "Analytical Engines",
+                    "profileUrl": "https://gravatar.com/ada",
+                    "thumbnailUrl": "https://gravatar.com/avatar/ada"
+                }]
+            })
+            .to_string();
+            return (200, "application/json".to_owned(), body, Vec::new());
+        }
+        if path.ends_with(".json") {
+            return (404, "application/json".to_owned(), "{}".to_owned(), Vec::new());
+        }
+        if path == "/" {
+            let html = r#"<html><head><title>Acme</title><meta property="og:site_name" content="Acme Corp"><meta property="og:image" content="/og.png"><link rel="icon" href="/favicon.ico"></head></html>"#.to_owned();
+            return (200, "text/html".to_owned(), html, Vec::new());
+        }
+        if path.starts_with("/res/v1/web/search") {
+            let body = serde_json::json!({
+                "web": {
+                    "results": [{
+                        "title": "Ada Lovelace - Staff Scientist - Acme Corp | LinkedIn",
+                        "url": "https://www.linkedin.com/in/ada-lovelace?ref=1",
+                        "description": "London"
+                    }]
+                }
+            })
+            .to_string();
+            return (200, "application/json".to_owned(), body, Vec::new());
+        }
+        if path.starts_with("/v1/search") || path.starts_with("/search") {
+            let body = serde_json::json!({
+                "results": [{
+                    "title": "Ada Lovelace – VP Math at Acme Corp | LinkedIn",
+                    "url": "https://www.linkedin.com/in/ada-lovelace",
+                    "content": "Math lead"
+                }]
+            })
+            .to_string();
+            return (200, "application/json".to_owned(), body, Vec::new());
+        }
+        (404, "text/plain".to_owned(), String::new(), Vec::new())
+    })
+    .await?;
+
+    let client = build_enrichment_http_client()?;
+    let grav = fetch_gravatar_profile(&client, &base, "Ada@Acme.Example ")
+        .await?
+        .ok_or("expected gravatar profile")?;
+    assert_eq!(grav.display_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(grav.job_title.as_deref(), Some("Principal Engineer"));
+    assert!(
+        fetch_gravatar_profile(&client, &base, "missing@acme.example")
+            .await?
+            .is_none()
+    );
+
+    let meta = fetch_domain_metadata(&client, &base)
+        .await?
+        .ok_or("expected domain metadata")?;
+    assert_eq!(meta.site_name.as_deref(), Some("Acme Corp"));
+    assert_eq!(
+        meta.og_image.as_deref(),
+        Some(format!("{base}/og.png").as_str())
+    );
+    assert_eq!(
+        meta.favicon_url.as_deref(),
+        Some(format!("{base}/favicon.ico").as_str())
+    );
+
+    let contact = CanonicalContact {
+        first_name: "Ada".to_owned(),
+        last_name: "Lovelace".to_owned(),
+        company: Some("Acme Corp".to_owned()),
+        ..CanonicalContact::default()
+    };
+    let now = Utc::now();
+
+    let brave = fetch_byok_search_suggestions(
+        &client,
+        &ByokSearchConfig {
+            provider: ByokSearchProvider::Brave,
+            api_key: Some("synthetic-brave-key".to_owned()),
+            brave_base_url: Some(base.clone()),
+            ..ByokSearchConfig::default()
+        },
+        &contact,
+        now,
+    )
+    .await?;
+    assert!(brave.iter().any(|s| {
+        s.source == EnrichmentSource::BraveSearch
+            && s.field == EnrichmentField::Title
+            && s.suggested_value == "Staff Scientist"
+    }));
+
+    let tiny = fetch_byok_search_suggestions(
+        &client,
+        &ByokSearchConfig {
+            provider: ByokSearchProvider::TinySearch,
+            api_key: Some("synthetic-tiny-key".to_owned()),
+            tinysearch_base_url: Some(base.clone()),
+            ..ByokSearchConfig::default()
+        },
+        &contact,
+        now,
+    )
+    .await?;
+    assert!(tiny.iter().any(|s| {
+        s.source == EnrichmentSource::TinySearch
+            && s.field == EnrichmentField::Title
+            && s.suggested_value == "VP Math"
+    }));
+
+    let searx = fetch_byok_search_suggestions(
+        &client,
+        &ByokSearchConfig {
+            provider: ByokSearchProvider::SearXng,
+            searxng_url: Some(base),
+            ..ByokSearchConfig::default()
+        },
+        &contact,
+        now,
+    )
+    .await?;
+    assert!(searx.iter().any(|s| {
+        s.source == EnrichmentSource::SearXng && s.field == EnrichmentField::LinkedInUrl
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_llm_probe_signature_parse_and_duplicate_adjudication()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{
+        LocalLlmRuntimeKind, adjudicate_borderline_duplicate, build_local_llm_http_client,
+        parse_signature_with_local_llm, probe_local_llm_endpoints,
+    };
+
+    let (base, _seen) = spawn_mock_server(|method, path| {
+        if method == "GET" && path == "/v1/models" {
+            let body = serde_json::json!({
+                "data": [{ "id": "llama3.2-local" }]
+            })
+            .to_string();
+            return (200, "application/json".to_owned(), body, Vec::new());
+        }
+        if method == "POST" && path == "/v1/chat/completions" {
+            // Return signature JSON when called first; verdict JSON if called via content marker.
+            static CALL_COUNT: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let idx = CALL_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let content = if idx == 0 {
+                r#"```json
+{"first_name":"Grace","last_name":"Hopper","company":"US Navy","title":"Rear Admiral","emails":["grace@navy.example"],"phones":["+14155550199"]}
+```"#
+            } else {
+                r#"{"is_same_person":true,"confidence":88,"reason":"Matching surname and employer domain"}"#
+            };
+            let body = serde_json::json!({
+                "choices": [{
+                    "message": { "content": content }
+                }]
+            })
+            .to_string();
+            return (200, "application/json".to_owned(), body, Vec::new());
+        }
+        (404, "text/plain".to_owned(), String::new(), Vec::new())
+    })
+    .await?;
+
+    let client = build_local_llm_http_client()?;
+    // Non-loopback endpoints are skipped without connecting.
+    assert!(
+        probe_local_llm_endpoints(
+            &client,
+            &[(
+                LocalLlmRuntimeKind::Custom,
+                "https://evil.example.com".to_owned()
+            )]
+        )
+        .await
+        .is_none()
+    );
+
+    let detected = probe_local_llm_endpoints(&client, &[(LocalLlmRuntimeKind::Ollama, base)])
+        .await
+        .ok_or("expected local LLM detection")?;
+    assert_eq!(detected.display_label(), "Ollama · llama3.2-local");
+
+    let sig = parse_signature_with_local_llm(
+        &client,
+        &detected,
+        "Grace Hopper\nRear Admiral, US Navy\ngrace@navy.example",
+    )
+    .await?;
+    assert_eq!(sig.first_name.as_deref(), Some("Grace"));
+    assert_eq!(sig.company.as_deref(), Some("US Navy"));
+    assert_eq!(sig.emails.len(), 1);
+    assert_eq!(sig.phones.len(), 1);
+
+    let left = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "Grace".to_owned(),
+        last_name: "Hopper".to_owned(),
+        company: Some("US Navy".to_owned()),
+        ..CanonicalContact::default()
+    };
+    let right = CanonicalContact {
+        id: Uuid::new_v4(),
+        first_name: "G.".to_owned(),
+        last_name: "Hopper".to_owned(),
+        company: Some("United States Navy".to_owned()),
+        ..CanonicalContact::default()
+    };
+    let verdict = adjudicate_borderline_duplicate(&client, &detected, &left, &right).await?;
+    assert!(verdict.is_same_person);
+    assert_eq!(verdict.confidence, 88);
+    assert!(verdict.reason.contains("Matching surname"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn updater_fetches_release_selects_asset_and_verifies_sha256()
+-> Result<(), Box<dyn std::error::Error>> {
+    use contactscraft_sync::{
+        ReleaseAsset, TargetPlatform, build_updater_http_client, download_and_verify_release_asset,
+        fetch_expected_sha256, fetch_latest_release_info, parse_sha256_manifest,
+        select_platform_asset,
+    };
+    use sha2::{Digest, Sha256};
+
+    let payload = b"fake-installer-binary-content";
+    let expected_hash = hex::encode(Sha256::digest(payload));
+    let manifest = format!(
+        "{expected_hash}  ContactsCraft-9.9.9-macos.dmg\n\
+         aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *ContactsCraft-9.9.9-windows.zip\n"
+    );
+    assert_eq!(
+        parse_sha256_manifest(&manifest, "ContactsCraft-9.9.9-macos.dmg").as_deref(),
+        Some(expected_hash.as_str())
+    );
+    assert_eq!(
+        parse_sha256_manifest(&manifest, "ContactsCraft-9.9.9-windows.zip").as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+
+    let (base, _seen) = spawn_mock_server({
+        let manifest = manifest.clone();
+        move |method, path| {
+            if method == "GET" && path == "/repos/TheronSmash/ContactsCraft/releases/latest" {
+                let body = serde_json::json!({
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://github.com/TheronSmash/ContactsCraft/releases/tag/v9.9.9",
+                    "body": "Bug fixes and polish",
+                    "assets": [
+                        {
+                            "name": "ContactsCraft-9.9.9-macos.dmg",
+                            "browser_download_url": "http://127.0.0.1/dmg",
+                            "size": 29
+                        },
+                        {
+                            "name": "ContactsCraft-9.9.9-windows.zip",
+                            "browser_download_url": "http://127.0.0.1/win",
+                            "size": 29
+                        },
+                        {
+                            "name": "ContactsCraft-9.9.9-linux.AppImage",
+                            "browser_download_url": "http://127.0.0.1/appimage",
+                            "size": 29
+                        },
+                        {
+                            "name": "SHA256SUMS.txt",
+                            "browser_download_url": "http://127.0.0.1/sums",
+                            "size": 100
+                        }
+                    ]
+                })
+                .to_string();
+                return (200, "application/json".to_owned(), body, Vec::new());
+            }
+            if method == "GET" && path == "/sums" {
+                return (200, "text/plain".to_owned(), manifest.clone(), Vec::new());
+            }
+            if method == "GET" && path == "/dmg" {
+                return (
+                    200,
+                    "application/octet-stream".to_owned(),
+                    String::from_utf8_lossy(payload).into_owned(),
+                    Vec::new(),
+                );
+            }
+            (404, "text/plain".to_owned(), String::new(), Vec::new())
+        }
+    })
+    .await?;
+
+    let client = build_updater_http_client()?;
+    let release = fetch_latest_release_info(&client, &base, "TheronSmash/ContactsCraft").await?;
+    assert_eq!(release.tag_name, "v9.9.9");
+    assert!(release.checksums_url.is_some());
+    assert_eq!(
+        select_platform_asset(&release, TargetPlatform::MacOs).map(|a| a.name.as_str()),
+        Some("ContactsCraft-9.9.9-macos.dmg")
+    );
+    assert_eq!(
+        select_platform_asset(&release, TargetPlatform::Windows).map(|a| a.name.as_str()),
+        Some("ContactsCraft-9.9.9-windows.zip")
+    );
+    assert_eq!(
+        select_platform_asset(&release, TargetPlatform::Linux).map(|a| a.name.as_str()),
+        Some("ContactsCraft-9.9.9-linux.AppImage")
+    );
+
+    let sha = fetch_expected_sha256(
+        &client,
+        &format!("{base}/sums"),
+        "ContactsCraft-9.9.9-macos.dmg",
+    )
+    .await?
+    .ok_or("expected checksum entry")?;
+
+    let temp_dir = std::env::temp_dir().join(format!("cc_updater_it_{}", Uuid::new_v4()));
+    let good_asset = ReleaseAsset {
+        name: "ContactsCraft-9.9.9-macos.dmg".to_owned(),
+        download_url: format!("{base}/dmg"),
+        size_bytes: payload.len() as u64,
+    };
+    let downloaded =
+        download_and_verify_release_asset(&client, &good_asset, &temp_dir, Some(&sha)).await?;
+    assert!(downloaded.verified_checksum);
+    assert_eq!(downloaded.sha256_hex, expected_hash);
+    assert!(downloaded.file_path.is_file());
+
+    // Mismatched checksum must fail and remove the staged file.
+    let bad_sha = "0000000000000000000000000000000000000000000000000000000000000000";
+    assert!(
+        download_and_verify_release_asset(&client, &good_asset, &temp_dir, Some(bad_sha))
+            .await
+            .is_err()
+    );
+    assert!(!temp_dir.join("ContactsCraft-9.9.9-macos.dmg.part").exists());
+
+    // Path traversal filenames must be rejected.
+    let traversal = ReleaseAsset {
+        name: "../escape.dmg".to_owned(),
+        download_url: format!("{base}/dmg"),
+        size_bytes: 0,
+    };
+    assert!(
+        download_and_verify_release_asset(&client, &traversal, &temp_dir, None)
+            .await
+            .is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    Ok(())
+}

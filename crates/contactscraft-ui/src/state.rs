@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use contactscraft_core::{
-    AccountConfig, AccountProfile, BackupEntry, BackupProvider, CanonicalContact, ContactGroup,
-    ContactProfile, DryRunPlan, DuplicateCluster, HygieneIssue, MatchMode, ProviderKind,
-    SmartFilter, SmartFilterField, SmartFilterOperator, SyncDirection, TrashedContactView,
+    AccountConfig, AccountProfile, BackupEntry, BackupProvider, ByokSearchProvider,
+    CanonicalContact, ContactGroup, ContactProfile, DryRunPlan, DuplicateCluster,
+    EnrichmentSuggestion, HygieneIssue, MatchMode, ProviderKind, SmartFilter, SmartFilterField,
+    SmartFilterOperator, SyncDirection, TrashedContactView,
 };
 use contactscraft_engine::{ActivityEvent, ExportFormat, SignatureReport, SyncConflict};
 use uuid::Uuid;
@@ -376,9 +377,32 @@ pub enum HostAction {
     OpenDataFolder,
     OpenLogsFolder,
     CheckForUpdates,
+    DownloadUpdate {
+        latest: String,
+        asset_name: String,
+        asset_url: String,
+        checksums_url: Option<String>,
+    },
+    OpenDownloadedUpdate(String),
+    EnrichContact {
+        contact_id: Uuid,
+    },
+    ProbeLocalLlm,
 }
 
-/// Live status of the Help → About version update check.
+/// Release metadata passed from the desktop host to `contactscraft-ui` (keeps UI free of
+/// direct `contactscraft-sync` dependency).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateReleaseSummary {
+    pub latest: String,
+    pub url: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub checksums_url: Option<String>,
+    pub release_notes: String,
+}
+
+/// Live status of the Help → About version update check and installer downloader.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateCheckState {
     #[default]
@@ -390,6 +414,20 @@ pub enum UpdateCheckState {
     UpdateAvailable {
         latest: String,
         url: String,
+        asset_name: Option<String>,
+        asset_url: Option<String>,
+        checksums_url: Option<String>,
+        release_notes: String,
+    },
+    Downloading {
+        latest: String,
+        asset_name: String,
+    },
+    ReadyToInstall {
+        latest: String,
+        file_path: String,
+        sha256_hex: String,
+        verified_checksum: bool,
     },
     Failed(String),
 }
@@ -1100,6 +1138,17 @@ pub struct UiState {
     pub undo_label: Option<String>,
     pub redo_label: Option<String>,
     pub filter_match_ids: Option<BTreeSet<Uuid>>,
+
+    // Zero-cost contact enrichment state
+    pub enrichment_suggestions: Vec<EnrichmentSuggestion>,
+    pub enrichment_running_for: Option<Uuid>,
+    pub enrichment_search_provider: ByokSearchProvider,
+    pub enrichment_searxng_url: String,
+    pub enrichment_api_key_draft: String,
+    pub enrichment_api_key_configured: bool,
+    pub local_llm_enabled: bool,
+    pub detected_local_llm: Option<String>,
+    pub auto_check_updates: bool,
 }
 
 impl Default for UiState {
@@ -1187,6 +1236,15 @@ impl Default for UiState {
             undo_label: None,
             redo_label: None,
             filter_match_ids: None,
+            enrichment_suggestions: Vec::new(),
+            enrichment_running_for: None,
+            enrichment_search_provider: ByokSearchProvider::Disabled,
+            enrichment_searxng_url: String::new(),
+            enrichment_api_key_draft: String::new(),
+            enrichment_api_key_configured: false,
+            local_llm_enabled: false,
+            detected_local_llm: None,
+            auto_check_updates: true,
         }
     }
 }

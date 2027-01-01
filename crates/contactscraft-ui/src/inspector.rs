@@ -1,6 +1,8 @@
 //! Sleek card-grouped right-hand contact Inspector drawer dispatching edits through `Command`.
 
-use contactscraft_core::{AccountConfig, CanonicalContact, ContactProfile};
+use contactscraft_core::{
+    AccountConfig, CanonicalContact, ContactProfile, EnrichmentStatus, EnrichmentSuggestion,
+};
 use contactscraft_engine::{Command, SyncConflict};
 use egui::{ComboBox, Margin, Panel, RichText, ScrollArea, Stroke, TextEdit, Ui};
 use uuid::Uuid;
@@ -35,6 +37,9 @@ pub enum InspectorAction {
     },
     OpenConflict(String),
     OpenSmartFill,
+    EnrichContact(Uuid),
+    AcceptEnrichmentSuggestion(Uuid),
+    DismissEnrichmentSuggestion(Uuid),
     Close,
 }
 
@@ -60,6 +65,8 @@ pub fn render_inspector(
     let groups = &state.groups;
     let accounts = &state.accounts;
     let conflicts = &state.conflicts;
+    let enrichment_suggestions = &state.enrichment_suggestions;
+    let enrichment_running_for = state.enrichment_running_for;
     let name_format = state.name_format;
     let discard_confirm = &mut state.inspector_discard_confirm;
     let inspector_width = state.inspector_width.clamp(320.0, 680.0);
@@ -219,9 +226,39 @@ pub fn render_inspector(
                                 ui.set_max_width(card_inner_w);
                                 render_avatar_section(ui, &mut avatar_ctx, &mut action);
                                 ui.add_space(8.0);
-                                render_quick_actions_strip(ui, draft, palette, &mut action);
+                                render_quick_actions_strip(
+                                    ui,
+                                    draft,
+                                    catalog,
+                                    enrichment_running_for == Some(draft.id),
+                                    palette,
+                                    &mut action,
+                                );
                             });
                             ui.add_space(10.0);
+
+                            let pending_suggestions: Vec<&EnrichmentSuggestion> =
+                                enrichment_suggestions
+                                    .iter()
+                                    .filter(|s| {
+                                        s.contact_id == draft.id
+                                            && s.status == EnrichmentStatus::Pending
+                                    })
+                                    .collect();
+                            if !pending_suggestions.is_empty() {
+                                subtle_card_frame(palette).show(ui, |ui| {
+                                    ui.set_width(card_inner_w);
+                                    ui.set_max_width(card_inner_w);
+                                    render_enrichment_suggestions_card(
+                                        ui,
+                                        &pending_suggestions,
+                                        catalog,
+                                        palette,
+                                        &mut action,
+                                    );
+                                });
+                                ui.add_space(10.0);
+                            }
                         }
 
                         subtle_card_frame(palette).show(ui, |ui| {
@@ -751,6 +788,8 @@ struct ListFieldSpec<'a> {
 fn render_quick_actions_strip(
     ui: &mut Ui,
     draft: &ContactDraft,
+    catalog: &Catalog,
+    is_enriching: bool,
     palette: &ThemePalette,
     action: &mut Option<InspectorAction>,
 ) {
@@ -844,7 +883,83 @@ fn render_quick_actions_strip(
         {
             *action = Some(InspectorAction::OpenQrCode(draft.id));
         }
+        if !draft.is_new {
+            let label = if is_enriching {
+                catalog.tr("Enriching...")
+            } else {
+                catalog.tr("Enrich")
+            };
+            let btn = ui.add_enabled(
+                !is_enriching,
+                egui::Button::new(RichText::new(label).small().color(palette.accent_text))
+                    .fill(palette.accent_soft)
+                    .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.4))),
+            );
+            if btn
+                .on_hover_text("Run local domain inference, Gravatar, and optional search lookup")
+                .clicked()
+            {
+                *action = Some(InspectorAction::EnrichContact(draft.id));
+            }
+        }
     });
+}
+
+fn render_enrichment_suggestions_card(
+    ui: &mut Ui,
+    suggestions: &[&EnrichmentSuggestion],
+    catalog: &Catalog,
+    palette: &ThemePalette,
+    action: &mut Option<InspectorAction>,
+) {
+    ui.label(
+        RichText::new(catalog.tr("Suggested Enrichments"))
+            .font(semibold_font(11.5))
+            .color(palette.text_muted),
+    );
+    ui.add_space(6.0);
+    for s in suggestions {
+        egui::Frame::NONE
+            .fill(palette.bg)
+            .stroke(Stroke::new(1.0, palette.border))
+            .corner_radius(egui::CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(format!("{}: {}", s.field.label(), s.suggested_value))
+                            .small()
+                            .color(palette.text),
+                    );
+                    pill_badge(
+                        ui,
+                        s.source.label(),
+                        palette.accent_text,
+                        palette.accent_soft,
+                        palette.border,
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Dismiss suggestion")
+                            .clicked()
+                        {
+                            *action = Some(InspectorAction::DismissEnrichmentSuggestion(s.id));
+                        }
+                        if ui
+                            .small_button("✓")
+                            .on_hover_text("Accept suggestion and apply to contact")
+                            .clicked()
+                        {
+                            *action = Some(InspectorAction::AcceptEnrichmentSuggestion(s.id));
+                        }
+                    });
+                });
+            });
+        ui.add_space(4.0);
+    }
 }
 
 fn render_list_fields(

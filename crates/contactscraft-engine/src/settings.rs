@@ -11,6 +11,17 @@ fn default_interface_font() -> String {
     "system".to_owned()
 }
 
+fn default_enrichment_search_provider() -> String {
+    "disabled".to_owned()
+}
+
+const fn default_auto_check_updates() -> bool {
+    true
+}
+
+/// Reserved credential store key for the optional BYOK enrichment search API key.
+pub const ENRICHMENT_SEARCH_CREDENTIAL_ID: &str = "__enrichment_search__";
+
 /// Persisted display and backup preferences for ContactsCraft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,6 +41,14 @@ pub struct AppPrefs {
     pub onboarding_completed: bool,
     #[serde(default)]
     pub last_seen_version: String,
+    #[serde(default = "default_enrichment_search_provider")]
+    pub enrichment_search_provider: String,
+    #[serde(default)]
+    pub enrichment_searxng_url: String,
+    #[serde(default)]
+    pub local_llm_enabled: bool,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppPrefs {
@@ -52,6 +71,10 @@ impl Default for AppPrefs {
             inspector_width: default_inspector_width(),
             onboarding_completed: false,
             last_seen_version: String::new(),
+            enrichment_search_provider: default_enrichment_search_provider(),
+            enrichment_searxng_url: String::new(),
+            local_llm_enabled: false,
+            auto_check_updates: default_auto_check_updates(),
         }
     }
 }

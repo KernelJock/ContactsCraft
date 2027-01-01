@@ -4321,7 +4321,7 @@ fn render_help_mcp_card(ui: &mut Ui, ctx: &Context, catalog: &Catalog, palette: 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(catalog.tr("Setup Guide")).clicked() {
                     ctx.open_url(egui::OpenUrl::new_tab(
-                        "https://github.com/KernelJock/ContactsCraft/blob/main/docs/MCP.md",
+                        "https://github.com/TheronSmash/ContactsCraft/blob/main/docs/MCP.md",
                     ));
                 }
                 if ui.button(catalog.tr("Copy MCP Config")).clicked() {
@@ -4354,8 +4354,8 @@ fn render_help_mcp_card(ui: &mut Ui, ctx: &Context, catalog: &Catalog, palette: 
     });
 }
 
-const GITHUB_SPONSORS_URL: &str = "https://github.com/sponsors/KernelJock";
-const GITHUB_REPO_URL: &str = "https://github.com/KernelJock/ContactsCraft";
+const GITHUB_SPONSORS_URL: &str = "https://github.com/sponsors/TheronSmash";
+const GITHUB_REPO_URL: &str = "https://github.com/TheronSmash/ContactsCraft";
 const WEBSITE_URL: &str = "https://contactscraft.app";
 
 fn display_platform_name() -> &'static str {
@@ -4471,11 +4471,47 @@ fn render_help_about_tab(
                                 .color(palette.good),
                         );
                     }
-                    crate::state::UpdateCheckState::UpdateAvailable { latest, .. } => {
+                    crate::state::UpdateCheckState::UpdateAvailable {
+                        latest,
+                        release_notes,
+                        ..
+                    } => {
                         ui.label(
                             RichText::new(format!("New version available: {latest}"))
                                 .font(semibold_font(12.0))
                                 .color(palette.accent_text),
+                        );
+                        if !release_notes.trim().is_empty() {
+                            let preview: String =
+                                release_notes.lines().take(2).collect::<Vec<_>>().join(" ");
+                            ui.label(RichText::new(preview).small().color(palette.text_muted));
+                        }
+                    }
+                    crate::state::UpdateCheckState::Downloading { latest, asset_name } => {
+                        ui.label(
+                            RichText::new(format!("Downloading {latest} ({asset_name})..."))
+                                .small()
+                                .color(palette.accent_text),
+                        );
+                    }
+                    crate::state::UpdateCheckState::ReadyToInstall {
+                        latest,
+                        sha256_hex,
+                        verified_checksum,
+                        ..
+                    } => {
+                        let short_hash: String = sha256_hex.chars().take(12).collect();
+                        let badge = if *verified_checksum {
+                            "SHA-256 verified"
+                        } else {
+                            "downloaded"
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Update {latest} ready ({badge} · {short_hash}…)"
+                            ))
+                            .font(semibold_font(12.0))
+                            .color(palette.good),
                         );
                     }
                     crate::state::UpdateCheckState::Failed(err) => {
@@ -4490,13 +4526,45 @@ fn render_help_about_tab(
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| match &state.update_check {
-                    crate::state::UpdateCheckState::UpdateAvailable { url, .. } => {
-                        let download_url = url.clone();
-                        if primary_button(ui, catalog.tr("Download Update"), palette)
-                            .on_hover_text(&download_url)
+                    crate::state::UpdateCheckState::UpdateAvailable {
+                        latest,
+                        url,
+                        asset_name,
+                        asset_url,
+                        checksums_url,
+                        ..
+                    } => {
+                        let release_url = url.clone();
+                        if ui
+                            .button(catalog.tr("Release Page"))
+                            .on_hover_text(&release_url)
                             .clicked()
                         {
-                            ctx.open_url(egui::OpenUrl::new_tab(download_url));
+                            ctx.open_url(egui::OpenUrl::new_tab(release_url));
+                        }
+                        if let (Some(name), Some(dl_url)) = (asset_name, asset_url)
+                            && primary_button(ui, catalog.tr("Download Update"), palette)
+                                .on_hover_text(dl_url)
+                                .clicked()
+                        {
+                            out.host_actions.push(HostAction::DownloadUpdate {
+                                latest: latest.clone(),
+                                asset_name: name.clone(),
+                                asset_url: dl_url.clone(),
+                                checksums_url: checksums_url.clone(),
+                            });
+                        }
+                    }
+                    crate::state::UpdateCheckState::Downloading { .. } => {
+                        ui.add_enabled(false, egui::Button::new("Downloading..."));
+                    }
+                    crate::state::UpdateCheckState::ReadyToInstall { file_path, .. } => {
+                        if primary_button(ui, catalog.tr("Open Installer"), palette)
+                            .on_hover_text(file_path)
+                            .clicked()
+                        {
+                            out.host_actions
+                                .push(HostAction::OpenDownloadedUpdate(file_path.clone()));
                         }
                     }
                     crate::state::UpdateCheckState::Checking => {
@@ -4510,6 +4578,13 @@ fn render_help_about_tab(
                 },
             );
         });
+        ui.add_space(6.0);
+        crate::icons::toggle_switch(
+            ui,
+            &mut state.auto_check_updates,
+            catalog.tr("Automatically check for updates on startup"),
+            palette,
+        );
     });
     ui.add_space(8.0);
 

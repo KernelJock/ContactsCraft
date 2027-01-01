@@ -1,9 +1,11 @@
 //! Secondary workspace views: Sync Sources, Backups, 90-Day Trash, and Activity Log.
 
 use contactscraft_core::{
-    AccountProfile, BackupProvider, BackupReason, ProviderKind, SyncDirection,
+    AccountProfile, BackupProvider, BackupReason, ByokSearchProvider, ProviderKind, SyncDirection,
 };
-use contactscraft_engine::{Command, ExportFormat};
+use contactscraft_engine::{
+    Command, ENRICHMENT_SEARCH_CREDENTIAL_ID, ExportFormat, ProviderCredentials,
+};
 use egui::{ComboBox, Margin, RichText, ScrollArea, Ui};
 use uuid::Uuid;
 
@@ -321,9 +323,169 @@ pub fn render_sync_sources(
                 }
 
                 render_import_from_files_section(ui, palette, &mut out);
+                render_enrichment_settings_section(ui, state, catalog, palette, &mut out);
             });
         });
     out
+}
+
+fn render_enrichment_settings_section(
+    ui: &mut Ui,
+    state: &mut UiState,
+    catalog: &Catalog,
+    palette: &ThemePalette,
+    out: &mut ViewOutput,
+) {
+    ui.add_space(18.0);
+    ui.horizontal(|ui| {
+        let (dot_rect, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot_rect.center(), 3.5, palette.accent);
+        ui.label(
+            RichText::new("ENRICHMENT & OPTIONAL SEARCH")
+                .font(semibold_font(10.5))
+                .color(palette.text_muted),
+        );
+    });
+    ui.add_space(6.0);
+    card_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(catalog.tr("Contact Enrichment & Optional Search API"))
+                    .font(semibold_font(13.5))
+                    .color(palette.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(catalog.tr("Run Local Domain Inference"))
+                    .on_hover_text(
+                        "Infer missing Company and Work Address from peers sharing a non-consumer email domain",
+                    )
+                    .clicked()
+                {
+                    out.commands
+                        .push(Command::GenerateLocalEnrichmentSuggestions);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Suggestions are stored separately as inline ghost chips and never overwrite synced fields without approval. Optionally configure a free-tier BYOK search provider for manual LinkedIn title lookups.",
+            )
+            .small()
+            .color(palette.text_muted),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Search Provider").small().color(palette.text));
+            ComboBox::from_id_salt("cc_enrichment_search_provider")
+                .selected_text(state.enrichment_search_provider.label())
+                .show_ui(ui, |ui| {
+                    for provider in [
+                        ByokSearchProvider::Disabled,
+                        ByokSearchProvider::Brave,
+                        ByokSearchProvider::TinySearch,
+                        ByokSearchProvider::SearXng,
+                    ] {
+                        ui.selectable_value(
+                            &mut state.enrichment_search_provider,
+                            provider,
+                            provider.label(),
+                        );
+                    }
+                });
+            if state.enrichment_api_key_configured {
+                pill_badge(
+                    ui,
+                    "Key Saved",
+                    palette.good,
+                    palette.good_soft,
+                    palette.border,
+                );
+            }
+        });
+        if state.enrichment_search_provider == ByokSearchProvider::SearXng {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("SearXNG URL").small().color(palette.text));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.enrichment_searxng_url)
+                        .hint_text("https://search.example.org")
+                        .desired_width(280.0),
+                );
+            });
+        }
+        if matches!(
+            state.enrichment_search_provider,
+            ByokSearchProvider::Brave | ByokSearchProvider::TinySearch
+        ) {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("API Key").small().color(palette.text));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.enrichment_api_key_draft)
+                        .password(true)
+                        .hint_text("Stored securely in OS Keychain")
+                        .desired_width(240.0),
+                );
+                if ui.button(catalog.tr("Save Key")).clicked() {
+                    let key = state.enrichment_api_key_draft.trim().to_owned();
+                    if !key.is_empty() {
+                        out.commands.push(Command::SaveAccountCredentials {
+                            account_id: ENRICHMENT_SEARCH_CREDENTIAL_ID.to_owned(),
+                            credentials: ProviderCredentials::ApiKey { key },
+                        });
+                        state.enrichment_api_key_draft.clear();
+                    }
+                }
+                if state.enrichment_api_key_configured
+                    && ui.button(catalog.tr("Clear Key")).clicked()
+                {
+                    out.commands.push(Command::DeleteAccountCredentials {
+                        account_id: ENRICHMENT_SEARCH_CREDENTIAL_ID.to_owned(),
+                    });
+                }
+            });
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if toggle_switch(
+                ui,
+                &mut state.local_llm_enabled,
+                catalog.tr("Local HTTP LLM (Ollama / LM Studio / Foundry Local)"),
+                palette,
+            )
+            .changed()
+                && state.local_llm_enabled
+            {
+                out.host_actions.push(HostAction::ProbeLocalLlm);
+            }
+            if let Some(ref detected) = state.detected_local_llm {
+                pill_badge(
+                    ui,
+                    detected,
+                    palette.good,
+                    palette.good_soft,
+                    palette.border,
+                );
+            } else {
+                pill_badge(
+                    ui,
+                    "Not detected",
+                    palette.text_muted,
+                    palette.control,
+                    palette.border,
+                );
+            }
+            if ui.button(catalog.tr("Probe Now")).clicked() {
+                out.host_actions.push(HostAction::ProbeLocalLlm);
+            }
+        });
+    });
 }
 
 fn render_import_from_files_section(ui: &mut Ui, palette: &ThemePalette, out: &mut ViewOutput) {

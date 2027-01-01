@@ -995,7 +995,7 @@ fn mass_deletion_sync_guard_opens_dry_run_modal_and_bulk_delete_warns_multi_acco
     assert!(!contactscraft_ui::app::is_newer_semver("0.3.0", "v0.2.9"));
     app.set_update_check_result(Ok((
         "v99.0.0".to_owned(),
-        "https://github.com/KernelJock/ContactsCraft/releases/tag/v99.0.0".to_owned(),
+        "https://github.com/TheronSmash/ContactsCraft/releases/tag/v99.0.0".to_owned(),
     )));
     assert!(matches!(
         app.ui_state().update_check,
@@ -1056,4 +1056,107 @@ fn last_seen_version_roundtrips_through_prefs() {
         restored.ui_state().last_seen_version,
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn enrichment_inspector_ghost_chips_and_prefs_roundtrip() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut app = seeded_app()?;
+    app.ui_state_mut().enrichment_search_provider = contactscraft_core::ByokSearchProvider::Brave;
+    app.ui_state_mut().enrichment_searxng_url = "https://search.example.org".to_owned();
+    app.ui_state_mut().local_llm_enabled = true;
+    let prefs = app.export_prefs();
+    assert_eq!(prefs.enrichment_search_provider, "brave");
+    assert_eq!(prefs.enrichment_searxng_url, "https://search.example.org");
+    assert!(prefs.local_llm_enabled);
+
+    let mut restored = seeded_app()?;
+    restored.apply_prefs(&prefs);
+    assert_eq!(
+        restored.ui_state().enrichment_search_provider,
+        contactscraft_core::ByokSearchProvider::Brave
+    );
+    assert_eq!(
+        restored.ui_state().enrichment_searxng_url,
+        "https://search.example.org"
+    );
+    assert!(restored.ui_state().local_llm_enabled);
+
+    let target = restored.ui_state().contacts[0].clone();
+    restored.dispatch(Command::SaveEnrichmentSuggestions {
+        suggestions: vec![contactscraft_core::EnrichmentSuggestion::new(
+            target.id,
+            contactscraft_core::EnrichmentField::Title,
+            "Chief Engineer",
+            contactscraft_core::EnrichmentSource::BraveSearch,
+            82,
+            chrono::Utc::now(),
+        )],
+    })?;
+    restored.ui_state_mut().inspector =
+        Some(contactscraft_ui::state::ContactDraft::from_contact(&target));
+    restored.ui_state_mut().nav = NavSection::SyncSources;
+
+    let ctx = Context::default();
+    render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+    Ok(())
+}
+
+#[test]
+fn updater_state_transitions_about_modal_and_prefs_roundtrip()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut app = seeded_app()?;
+    app.ui_state_mut().auto_check_updates = false;
+    let prefs = app.export_prefs();
+    assert!(!prefs.auto_check_updates);
+
+    let mut restored = seeded_app()?;
+    restored.apply_prefs(&prefs);
+    assert!(!restored.ui_state().auto_check_updates);
+
+    let ctx = Context::default();
+    restored.ui_state_mut().help_tab = contactscraft_ui::state::HelpTab::About;
+    restored.open_modal(ActiveModal::Help);
+
+    restored.set_update_release_result(Ok(contactscraft_ui::state::UpdateReleaseSummary {
+        latest: "v99.1.0".to_owned(),
+        url: "https://github.com/TheronSmash/ContactsCraft/releases/tag/v99.1.0".to_owned(),
+        asset_name: Some("ContactsCraft-99.1.0-macos.dmg".to_owned()),
+        asset_url: Some("https://github.com/TheronSmash/ContactsCraft/releases/download/v99.1.0/ContactsCraft-99.1.0-macos.dmg".to_owned()),
+        checksums_url: Some("https://github.com/TheronSmash/ContactsCraft/releases/download/v99.1.0/SHA256SUMS.txt".to_owned()),
+        release_notes: "Faster sync\nSHA-256 verified updates".to_owned(),
+    }));
+    assert!(matches!(
+        restored.ui_state().update_check,
+        contactscraft_ui::state::UpdateCheckState::UpdateAvailable { .. }
+    ));
+    render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+
+    restored.set_update_downloading(
+        "v99.1.0".to_owned(),
+        "ContactsCraft-99.1.0-macos.dmg".to_owned(),
+    );
+    assert!(matches!(
+        restored.ui_state().update_check,
+        contactscraft_ui::state::UpdateCheckState::Downloading { .. }
+    ));
+    render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+
+    restored.set_update_downloaded(
+        "v99.1.0".to_owned(),
+        Ok((
+            "/tmp/ContactsCraft-99.1.0-macos.dmg".to_owned(),
+            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_owned(),
+            true,
+        )),
+    );
+    assert!(matches!(
+        restored.ui_state().update_check,
+        contactscraft_ui::state::UpdateCheckState::ReadyToInstall {
+            verified_checksum: true,
+            ..
+        }
+    ));
+    render_at_size(&ctx, &mut restored, 1240.0, 780.0);
+    Ok(())
 }

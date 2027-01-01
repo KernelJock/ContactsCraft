@@ -795,3 +795,73 @@ fn dedup_and_gfs_snapshot_retention() -> Result<(), Box<dyn std::error::Error>> 
     fs::remove_dir_all(&dir)?;
     Ok(())
 }
+
+#[test]
+fn enrichment_domain_propagation_linkedin_parser_and_apply() {
+    use contactscraft_core::{
+        AddressEntry, EnrichmentField, EnrichmentSource, apply_enrichment_suggestion,
+        extract_work_domain, generate_domain_propagation_suggestions, is_consumer_email_domain,
+        parse_linkedin_serp_result,
+    };
+
+    assert!(is_consumer_email_domain("gmail.com"));
+    assert!(is_consumer_email_domain("iCloud.com"));
+    assert!(!is_consumer_email_domain("acme.example"));
+
+    let mut peer = make_contact("Ada", "Lovelace", "ada@acme.example", "");
+    peer.company = Some("Analytical Engines".to_owned());
+    peer.addresses.push(AddressEntry {
+        label: "Work".to_owned(),
+        formatted: Some("100 Engine Way, London".to_owned()),
+        ..AddressEntry::default()
+    });
+
+    let mut target = make_contact("Grace", "Hopper", "grace@acme.example", "");
+    let consumer = make_contact("Alex", "Consumer", "alex@gmail.com", "");
+
+    assert_eq!(
+        extract_work_domain(&target).as_deref(),
+        Some("acme.example")
+    );
+    assert_eq!(extract_work_domain(&consumer), None);
+
+    let now = Utc::now();
+    let suggestions =
+        generate_domain_propagation_suggestions(&[peer, target.clone(), consumer], now);
+    assert!(suggestions.iter().any(|s| {
+        s.contact_id == target.id
+            && s.field == EnrichmentField::Company
+            && s.suggested_value == "Analytical Engines"
+            && s.source == EnrichmentSource::DomainPropagation
+    }));
+    assert!(suggestions.iter().any(|s| {
+        s.contact_id == target.id
+            && s.field == EnrichmentField::WorkAddress
+            && s.suggested_value == "100 Engine Way, London"
+    }));
+
+    for s in &suggestions {
+        assert!(apply_enrichment_suggestion(&mut target, s));
+    }
+    assert_eq!(target.company.as_deref(), Some("Analytical Engines"));
+    assert_eq!(target.addresses.len(), 1);
+
+    let parsed = parse_linkedin_serp_result(
+        "Grace Hopper – Chief Architect at Analytical Engines | LinkedIn",
+        "https://www.linkedin.com/in/grace-hopper?trk=public_profile",
+        "Compiler pioneer",
+    );
+    assert!(parsed.iter().any(|(f, v, _)| {
+        *f == EnrichmentField::LinkedInUrl && v == "https://www.linkedin.com/in/grace-hopper"
+    }));
+    assert!(
+        parsed
+            .iter()
+            .any(|(f, v, _)| *f == EnrichmentField::Title && v == "Chief Architect")
+    );
+    assert!(
+        parsed
+            .iter()
+            .any(|(f, v, _)| *f == EnrichmentField::Company && v == "Analytical Engines")
+    );
+}

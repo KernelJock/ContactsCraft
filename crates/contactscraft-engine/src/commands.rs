@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use contactscraft_core::{
     AccountConfig, AuditFieldChange, BackupEntry, BackupProvider, BackupReason, CanonicalContact,
-    ContactGroup, ContactProfile, CoreError, DryRunPlan, DuplicateCluster, GroupProviderKind,
-    HygieneIssue, HygieneIssueType, MergeFieldOverrides, SmartFilter, TrashedContactView,
+    ContactGroup, ContactProfile, CoreError, DryRunPlan, DuplicateCluster, EnrichmentSuggestion,
+    GroupProviderKind, HygieneIssue, HygieneIssueType, MergeFieldOverrides, SmartFilter,
+    TrashedContactView,
 };
 use contactscraft_sync::{
     ProviderCredentials, SyncConflict, SyncCycleReport, SyncError, V1Provider,
@@ -262,6 +263,9 @@ pub enum Command {
         account_id: String,
         credentials: ProviderCredentials,
     },
+    DeleteAccountCredentials {
+        account_id: String,
+    },
     ListCredentialStatuses,
     SyncPreview,
     SyncRun {
@@ -326,6 +330,22 @@ pub enum Command {
     ListActivity {
         #[serde(default)]
         limit: Option<usize>,
+    },
+
+    // Zero-Cost Contact Enrichment Suggestions
+    ListEnrichmentSuggestions {
+        #[serde(default)]
+        contact_id: Option<Uuid>,
+    },
+    GenerateLocalEnrichmentSuggestions,
+    SaveEnrichmentSuggestions {
+        suggestions: Vec<EnrichmentSuggestion>,
+    },
+    AcceptEnrichmentSuggestion {
+        suggestion_id: Uuid,
+    },
+    DismissEnrichmentSuggestion {
+        suggestion_id: Uuid,
     },
 }
 
@@ -494,5 +514,14 @@ pub enum CommandOutput {
     },
     Ignored {
         total_pairs: usize,
+    },
+    EnrichmentSuggestions(Vec<EnrichmentSuggestion>),
+    EnrichmentUpdated {
+        generated: usize,
+        pending: usize,
+    },
+    EnrichmentSuggestionApplied {
+        suggestion_id: Uuid,
+        contact: Box<CanonicalContact>,
     },
 }

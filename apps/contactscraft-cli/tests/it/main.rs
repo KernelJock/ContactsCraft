@@ -95,7 +95,13 @@ fn assert_mcp_tool_metadata(tools: &Value) -> Result<(), Box<dyn std::error::Err
         .pointer("/result/tools")
         .and_then(Value::as_array)
         .ok_or("missing tools array")?;
-    assert_eq!(tool_arr.len(), 40);
+    assert_eq!(tool_arr.len(), 41);
+    assert!(tool_arr.iter().any(|t| {
+        t.get("name").and_then(Value::as_str) == Some("get_enrichment_context")
+            && t.pointer("/annotations/readOnlyHint")
+                .and_then(Value::as_bool)
+                == Some(true)
+    }));
     for tool in tool_arr {
         assert!(
             tool.pointer("/annotations/readOnlyHint")
@@ -403,4 +409,156 @@ fn mcp_stdio_initialize_tools_and_sandbox_enforcement() -> Result<(), Box<dyn st
     assert!(status.success());
     fs::remove_dir_all(&base)?;
     Ok(())
+}
+
+#[test]
+fn mcp_http_rejects_non_loopback_and_serves_loopback_requests()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read as _;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let base = make_temp_dir("mcp-http")?;
+    let read_dir = base.join("read");
+    let write_dir = base.join("write");
+    fs::create_dir_all(&read_dir)?;
+    fs::create_dir_all(&write_dir)?;
+    let db = base.join("hub.db");
+    let backups = base.join("backups");
+
+    // Non-loopback bind must be rejected.
+    let bad_bind = Command::new(env!("CARGO_BIN_EXE_contactscraft-cli"))
+        .args([
+            "--db",
+            db.to_str().ok_or("bad db path")?,
+            "--backup-dir",
+            backups.to_str().ok_or("bad backups path")?,
+            "mcp",
+            "--automation-read-root",
+            read_dir.to_str().ok_or("bad read dir")?,
+            "--automation-write-root",
+            write_dir.to_str().ok_or("bad write dir")?,
+            "--http-bind",
+            "0.0.0.0:8787",
+        ])
+        .output()?;
+    assert!(!bad_bind.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_bind.stderr).contains("non-loopback"),
+        "expected non-loopback rejection message"
+    );
+
+    // Pick an ephemeral free loopback port.
+    let port = {
+        let probe = TcpListener::bind("127.0.0.1:0")?;
+        probe.local_addr()?.port()
+    };
+    let bind_addr = format!("127.0.0.1:{port}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_contactscraft-cli"))
+        .args([
+            "--db",
+            db.to_str().ok_or("bad db path")?,
+            "--backup-dir",
+            backups.to_str().ok_or("bad backups path")?,
+            "mcp",
+            "--automation-read-root",
+            read_dir.to_str().ok_or("bad read dir")?,
+            "--automation-write-root",
+            write_dir.to_str().ok_or("bad write dir")?,
+            "--http-bind",
+            &bind_addr,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    let post_mcp = |payload: &Value| -> Result<String, Box<dyn std::error::Error>> {
+        let body = serde_json::to_vec(payload)?;
+        let mut last_err = None;
+        for _ in 0..40 {
+            match TcpStream::connect(&bind_addr) {
+                Ok(mut stream) => {
+                    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    let req = format!(
+                        "POST /mcp HTTP/1.1\r\nHost: {bind_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(req.as_bytes())?;
+                    stream.write_all(&body)?;
+                    let mut resp = String::new();
+                    stream.read_to_string(&mut resp)?;
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        Err(format!("failed connecting to MCP HTTP server: {last_err:?}").into())
+    };
+
+    let res = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let init_resp = post_mcp(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }))?;
+        assert!(init_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(init_resp.contains("contactscraft-cli"));
+
+        let list_resp = post_mcp(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list"
+        }))?;
+        assert!(list_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(list_resp.contains("get_enrichment_context"));
+
+        let created_resp = post_mcp(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "create_contact",
+                "arguments": {
+                    "first_name": "Ada",
+                    "last_name": "Lovelace",
+                    "email": "ada@acme.example"
+                }
+            }
+        }))?;
+        let (_, body) = created_resp
+            .split_once("\r\n\r\n")
+            .ok_or("missing HTTP body separator")?;
+        let created_json: Value = serde_json::from_str(body)?;
+        let text = created_json
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or("missing contact text")?;
+        let contact_val: Value = serde_json::from_str(text)?;
+        let cid = contact_val
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("missing created contact id")?;
+
+        let ctx_resp = post_mcp(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "get_enrichment_context",
+                "arguments": { "contact_id": cid }
+            }
+        }))?;
+        assert!(ctx_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(ctx_resp.contains("acme.example"));
+        Ok(())
+    })();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&base);
+    res
 }

@@ -58,7 +58,7 @@
 
 1. **OS Keychain & Database Security Hardening**
    - [x] Native OS keyring integration across macOS Keychain, Windows Credential Manager, and Linux Secret Service (`keyring` crate) with automatic legacy `credentials.json` migration and owner-only (`0600`) fallback where OS keyrings are unavailable.
-   - [x] Pin `rusqlite >= 0.44` (`libsqlite3-sys >= 0.41` / SQLite `>= 3.54`) with owner-only (`0600`) database permissions; [ ] optional database-at-rest encryption (SQLCipher).
+   - [x] Pin `rusqlite >= 0.44` (`libsqlite3-sys >= 0.41` / SQLite `>= 3.54`) with owner-only (`0600`) database permissions *(opt-in at-rest encryption moved to Milestone 6 — see evaluation below)*.
    - [x] Expand [SECURITY.md](SECURITY.md) with a concise 1-page **Threat Model** covering token storage, local DB security, and exact outbound network endpoints.
 2. **Guided First-Run Safety Wizard**
    - [x] 3-step First-Run Wizard that defaults new accounts to **Download Only**, takes an initial `.vcf` snapshot, previews discovered contacts, and prompts explicitly before enabling **Two-Way Sync**.
@@ -105,27 +105,31 @@
 
 ---
 
-## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion *(Next)*
+## Milestone 4: Zero-Cost Enrichment & Local MCP Expansion *(Completed)*
 
 *Guardrail: Store all enriched values in a separate `enrichment_suggestions` SQLite table (`id`, `contact_id`, `field`, `suggested_value`, `source`, `confidence`, `fetched_at`, `status`) and render as inline ghost chips—never mutate synced fields without user approval.*
 
-1. **V1 — Deterministic Core & MCP Delegation**
-   - **Cross-Contact Domain Propagation & Hygiene (`contactscraft-core`):** Standardize E.164 phones (`phonenumber`), normalize casing/company suffixes, flag `> 0.90` fuzzy duplicates (`rapidfuzz`), and infer missing `Company` / `Work Address` from existing contacts sharing non-consumer email domains (excluding `gmail.com`, `icloud.com`, `outlook.com`, `yahoo.com`, etc.).
-   - **Work Domain Metadata & Icon Fetcher (`reqwest`, HTML metadata extraction):** Fetch corporate `<title>`, OpenGraph metadata, and favicons/logos on view with a short timeout and 30-day SQLite domain cache.
-   - **Gravatar Public JSON Lookup (`sha2`, `reqwest`):** Query `https://gravatar.com/<sha256_lowercase_email>.json` for avatars, display names, job titles, and social URLs with 30-day hit and `404` caching.
-   - **Local MCP Server Expansion (`contactscraft-cli` — `rmcp` v3.x + `schemars`):** Expand the sandboxed `stdio` MCP server and add an opt-in local Streamable HTTP (`/mcp`) endpoint exposing `search_contacts`, `get_contact`, `create_contact`, `update_contact`, `add_to_group`, `get_enrichment_context`, and destructive-annotated `delete_contact` so users can delegate signature parsing, meeting prep, and cleanup to Claude Desktop, VS Code, ChatGPT, or Copilot at $0 cost.
-2. **V2 — Opt-In Local Runtime & BYOK Search**
-   - **Local HTTP LLM Auto-Detection (`reqwest`):** Non-blocking startup probe for existing local OpenAI-compatible runtimes (**Ollama** `:11434`, **LM Studio** `:1234`, **Microsoft Foundry Local**) using strict JSON-schema structured output (`temperature: 0`) to parse pasted signatures/notes and adjudicate borderline duplicates (`0.65–0.85` score).
-   - **Opt-In BYOK Free Search API:** Optional Settings fields for user-supplied **TinySearch**, **Brave Search API**, or self-hosted **SearXNG** URLs to autosuggest `(Title, Company)` on manual trigger.
+1. **V1 — Deterministic Core, Public Metadata, BYOK Search & MCP Context**
+   - [x] **Cross-Contact Domain Propagation & Hygiene (`contactscraft-core`):** Infer missing `Company` / `Work Address` from existing contacts sharing non-consumer email domains (excluding `gmail.com`, `icloud.com`, `outlook.com`, `yahoo.com`, etc.), alongside E.164 normalization and fuzzy duplicate flagging.
+   - [x] **Work Domain Metadata & Icon Fetcher (`contactscraft-sync`):** Fetch corporate `<title>`, OpenGraph metadata, and favicons/logos on demand with a 5-second timeout, 128 KB body cap, and 30-day SQLite domain cache.
+   - [x] **Gravatar Public JSON Lookup (`contactscraft-sync`):** Query `https://gravatar.com/<sha256_lowercase_email>.json` for avatars, display names, job titles, and social URLs with 30-day hit and `404` caching.
+   - [x] **Opt-In BYOK Free Search API (`contactscraft-sync` + Settings UI):** User-supplied **Brave Search API**, **TinySearch**, or self-hosted **SearXNG** URLs stored in the OS keyring for manually triggered LinkedIn `(Title, Company, URL)` suggestions.
+   - [x] **MCP Enrichment Context (`contactscraft-cli`):** Added read-only `get_enrichment_context` tool exposing contact summary, work domain, domain peers, and stored suggestions.
+   - [x] **Local Streamable HTTP (`/mcp`) Endpoint:** Opt-in loopback-only HTTP transport (`--http-bind 127.0.0.1:<port>`) alongside existing `stdio` server, enforcing Rule 18 automation roots.
+2. **V2 — Opt-In Local HTTP LLM Runtime**
+   - [x] **Local HTTP LLM Auto-Detection (`contactscraft-sync` + Settings UI):** Opt-in non-blocking loopback probe for **Ollama** (`:11434`), **LM Studio** (`:1234`), and **Microsoft Foundry Local** (`:5272`) using strict JSON-schema structured output (`temperature: 0`) for signature parsing and advisory borderline duplicate adjudication.
 
 ---
 
 ## Milestone 5: Cross-Platform Packaging, Auto-Updates & Distribution
 
 1. **Trusted Cross-Platform Installers & Auto-Updater**
-   - Signed and notarized macOS `.dmg`, Windows Authenticode code signing (eliminating SmartScreen warnings), Linux **AppImage** and **Flatpak** builds, and an in-app auto-updater wired to GitHub Releases.
+   - [x] Fail-fast macOS Developer ID signing, notarization, and stapling verification in CI (`release.yml` + `packaging/macos/verify.sh --require-notarized`) so ad-hoc builds cannot ship on release tags.
+   - [ ] Windows Authenticode code signing with fail-fast verification (`signtool verify /pa`) to eliminate SmartScreen warnings.
+   - [ ] Linux **AppImage** and **Flatpak** builds alongside `.tar.gz` with SHA-256 release checksums.
+   - [x] In-app auto-updater wired to GitHub Releases with platform asset selection, streaming SHA-256 verification (when a checksum manifest is published), header update pill, and native OS installer handoff (toggleable startup check in Help → About).
 2. **Package Managers & Launch Distribution**
-   - Publish to **Homebrew Cask** (`brew install --cask contactscraft`), **Winget**, and **Flathub**, positioning ContactsCraft clearly as the desktop command center that keeps iPhone and Android address books clean automatically via cloud sync.
+   - [ ] Publish to **Homebrew Cask** (`brew install --cask contactscraft`), **Winget**, and **Flathub**, positioning ContactsCraft clearly as the desktop command center that keeps iPhone and Android address books clean automatically via cloud sync.
 
 ---
 
@@ -137,6 +141,10 @@
    - Keep Proton Contacts strictly decoupled from standard CardDAV/JMAP due to its proprietary E2EE API and local OpenPGP decryption/signature requirements (`.vcf` import/export remains supported today); evaluate an isolated local sidecar/bridge versus a direct Rust OpenPGP adapter.
 3. **Optional Browser / Webmail Helper**
    - Lightweight companion extension to save or look up contacts directly from webmail without leaving the page.
+4. **Opt-In At-Rest Encryption (SQLCipher + Encrypted Backups)**
+   - Optional user-enabled SQLCipher encryption for `hub.db` paired with encrypted `.vcf` snapshot archives *(deferred post-`v1.0`: OS full-disk encryption — FileVault, BitLocker, LUKS — covers standard threat models, and encrypting `hub.db` alone while `.vcf` snapshots remain plaintext would leave an incomplete boundary)*.
+5. **Managed Policy / MDM DLP Controls (Zero Vendor SDKs)**
+   - Optional read-only IT policy file pushed via standard MDMs (Jamf Pro, Intune, Kandji, GPO) — macOS `/Library/Managed Preferences/com.contactscraft.app.plist` or `/Library/Application Support/ContactsCraft/policy.json`, Windows `%ProgramData%\ContactsCraft\policy.json` (or `HKLM\SOFTWARE\Policies\ContactsCraft`), Linux `/etc/contactscraft/policy.json`. Enforced centrally in `contactscraft-engine` across GUI, CLI, and MCP: sync direction locks (e.g., force `PullOnly`), provider allowlists, export locks (`allow_export = false`), external enrichment locks, and auto-update locks (`allow_auto_update = false`). No Jamf or Intune SDK dependencies required.
 
 ---
 

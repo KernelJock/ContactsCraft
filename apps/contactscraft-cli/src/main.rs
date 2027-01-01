@@ -117,7 +117,7 @@ enum Subcommands {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Start the sandboxed MCP server over stdio (requires both automation root directories).
+    /// Start the sandboxed MCP server over stdio or loopback HTTP (requires both automation root directories).
     Mcp {
         /// Allowed directory for read operations.
         #[arg(long = "automation-read-root")]
@@ -125,6 +125,9 @@ enum Subcommands {
         /// Allowed directory for write operations.
         #[arg(long = "automation-write-root")]
         automation_write_root: Option<PathBuf>,
+        /// Optional loopback socket address (e.g. `127.0.0.1:8787`) for Streamable HTTP `/mcp`.
+        #[arg(long = "http-bind")]
+        http_bind: Option<String>,
     },
 }
 
@@ -342,6 +345,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Subcommands::Mcp {
         automation_read_root,
         automation_write_root,
+        http_bind,
     } = cli.command
     {
         let (Some(read_root), Some(write_root)) = (automation_read_root, automation_write_root)
@@ -353,6 +357,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         let roots = AutomationRoots::new(&read_root, &write_root)?;
         let engine = open_engine(cli.db, cli.backup_dir, Some(roots))?;
+        if let Some(bind_raw) = http_bind {
+            let bind_addr: std::net::SocketAddr = bind_raw
+                .parse()
+                .map_err(|e| format!("invalid --http-bind address '{bind_raw}': {e}"))?;
+            if !bind_addr.ip().is_loopback() {
+                return Err(format!(
+                    "refusing to bind mcp HTTP server to non-loopback address {bind_addr}; use 127.0.0.1:<port> or [::1]:<port>"
+                )
+                .into());
+            }
+            return mcp::serve_http(engine, bind_addr)
+                .await
+                .map_err(std::convert::Into::into);
+        }
         return mcp::serve_stdio(engine).await;
     }
 

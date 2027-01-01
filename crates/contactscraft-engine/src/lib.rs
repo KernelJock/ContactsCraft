@@ -13,14 +13,18 @@ pub use commands::{
     ConflictResolution, EngineError, ExportFormat, ExportReport, HealthReport, ImportReport,
     MAX_ACCOUNTS_PER_PROVIDER, MergeExactReport, SignatureReport,
 };
-pub use contactscraft_sync::{CardDavPreset, ProviderCredentials, SyncConflict};
+pub use contactscraft_sync::{
+    CardDavPreset, EnrichmentCacheEntry, ProviderCredentials, SyncConflict,
+};
 pub use credentials::{
     CredentialStore, DesktopCredentialStore, FileCredentialStore, InMemoryCredentialStore,
     KeyringBackend, KeyringCache, OsKeyringCredentialStore,
 };
 pub use engine::Engine;
 pub use sandbox::AutomationRoots;
-pub use settings::{AppPrefs, SettingsLocation, SettingsStore, open_prefs_store};
+pub use settings::{
+    AppPrefs, ENRICHMENT_SEARCH_CREDENTIAL_ID, SettingsLocation, SettingsStore, open_prefs_store,
+};
 pub use store::{HubStore, LegacyImportSummary, LoadedWorkspace};
 
 /// Serialize a compact, photo-free vCard 3.0 string suitable for QR code desktop-to-phone handoff.

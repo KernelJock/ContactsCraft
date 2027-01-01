@@ -37,7 +37,9 @@ ContactsCraft initiates outbound HTTPS (`rustls`) connections **only** to provid
 - **Nextcloud:** User-configured HTTPS Nextcloud server (`/index.php/login/v2`, CardDAV endpoint, and `/ocs/v2.php/core/apppassword` on disconnect)
 - **Other CardDAV Servers:** User-configured HTTPS endpoints (`carddav.fastmail.com`, `contacts.infomaniak.com`, `dav.mailbox.org`, `posteo.de:8843`, or custom HTTPS URL)
 - **Local macOS Contacts:** No network traffic — communicates locally via macOS `Contacts.framework`.
-- **Optional Update Check:** `https://api.github.com/repos/KernelJock/ContactsCraft/releases/latest` (manual trigger only via Help → About)
+- **Optional Update Check & Downloads:** `https://api.github.com/repos/TheronSmash/ContactsCraft/releases/latest` (startup check toggleable in Help → About, or manual trigger) and user-initiated GitHub Release asset downloads with SHA-256 verification when a checksum manifest is published
+- **Optional Enrichment (Manual Trigger Only):** `https://gravatar.com/<sha256_email>.json`, corporate work-domain homepage (`https://<domain>`, 128 KB cap, 30-day SQLite cache), and opt-in user-supplied BYOK search APIs (`https://api.search.brave.com`, `https://api.tinysearch.dev`, or user-configured SearXNG URL)
+- **Opt-In Local-Only Interfaces:** Loopback-only HTTP probes for Ollama (`127.0.0.1:11434`), LM Studio (`127.0.0.1:1234`), or Microsoft Foundry Local (`127.0.0.1:5272`) when enabled, and loopback-only MCP Streamable HTTP (`contactscraft-cli mcp --http-bind 127.0.0.1:<port>`, requiring both `--automation-read-root` and `--automation-write-root`)
 
 No other outbound connections are made.
 
