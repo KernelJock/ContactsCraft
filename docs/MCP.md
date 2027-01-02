@@ -7,7 +7,8 @@ ContactsCraft includes a local, sandboxed **Model Context Protocol (MCP)** serve
 ## Security & Sandboxing
 
 - **Explicit File Roots Required:** `contactscraft-cli mcp` **refuses to start** unless both `--automation-read-root` and `--automation-write-root` are provided.
-- **No Escape Outside Roots:** `import_file` only reads inside `--automation-read-root`, and `export_file` only writes inside `--automation-write-root` (symlinks escaping the roots are rejected).
+- **No Escape Outside Roots:** `import_file` only reads inside `--automation-read-root`, and `export_file` only writes inside `--automation-write-root` (symlinks escaping the roots, `write_root` itself, and `"."` are rejected).
+- **Hardened Loopback HTTP Mode:** When `--http-bind 127.0.0.1:<port>` is enabled, the server rejects non-loopback `Host` headers (`403`), cross-origin `Origin` headers (`403`), and non-`application/json` `Content-Type` headers (`415`), and enforces timeouts and connection limits.
 - **Local-First & Safe Mutations:** Destructive tools enforce the same **90-day Trash** and **Mass-Deletion Guard (`> 25` contacts)** invariants as the desktop app, and every activity log entry redacts secrets.
 - **MCP Tool Safety Annotations:** Every tool publishes standard MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so MCP clients can auto-approve read-only queries and prompt before destructive or network-sync actions.
 
@@ -78,6 +79,8 @@ Create two dedicated folders for sandboxed file imports/exports (for example, `~
 
 - `--db <PATH>` — Point the MCP server at a specific SQLite hub database (defaults to the same OS app data directory used by the ContactsCraft desktop app).
 - `--backup-dir <PATH>` — Override the `.vcf` backup snapshot directory.
+- `--no-keychain` — Store credentials in an owner-only (`0600`) local `credentials.json` file instead of the OS Keychain (useful for headless or unsigned dev environments).
+- `--http-bind <ADDR>` — Optional loopback-only Streamable HTTP `/mcp` listener (e.g., `127.0.0.1:8787`), enforcing `Host`, `Origin`, and `Content-Type: application/json` validation.
 
 ---
 

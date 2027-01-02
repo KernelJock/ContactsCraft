@@ -41,7 +41,7 @@ Most people have contacts fragmented across work email, personal Gmail, iCloud, 
 - **90-Day Trash &amp; Mass-Deletion Guards** — Recover deleted contacts for up to **90 days** in **Trash**, with an automatic **Mass-Deletion Guard** review modal (`> 25` contacts), multi-account bulk-delete warnings, and an expandable **Activity Log** with local timestamps, **Changes only** filtering, and redacted field-level diffs.
 - **Eliminate Duplicates &amp; Messy Formatting** — Automatically find exact and look-alike duplicates, preview merged results side-by-side, batch-merge exact matches in one click, and clean up formatting from the dedicated **Hygiene Fixes** view.
 - **Never Lose a Contact Again** — Every sync, merge, and bulk edit is protected by automatic per-source and unified `.vcf` snapshots with Grandfather–Father–Son retention (3 days all, 30 days daily, 12 months monthly) and one-click restore.
-- **100% Private, Native Rust Desktop App** — Built in pure Rust with local SQLite storage and OS keyring credentials. Your contacts, photos, and backups never pass through third-party servers.
+- **100% Private, Native Rust Desktop App** — Built in pure Rust with cross-process-safe SQLite WAL storage and OS keyring credentials. Your contacts, photos, and backups never pass through third-party servers.
 
 ---
 
@@ -52,9 +52,9 @@ Most people have contacts fragmented across work email, personal Gmail, iCloud, 
 - **Rich Contact Cards, Quick Actions &amp; vCard QR Codes** — Store nicknames, pronouns, phonetic names, birthdays/anniversaries, relationships, URLs, and custom fields; trigger 1-click email, call, SMS, FaceTime, Maps, or **Find on LinkedIn** actions; and share any contact offline via a scannable **vCard QR code**.
 - **Menu Bar / System Tray &amp; Quick Add** — Keep ContactsCraft running quietly in your macOS Menu Bar or Windows/Linux System Tray with per-account scheduled background sync, one-click **Sync Now**, and **Quick Add** via Smart Fill.
 - **Unified Groups, Custom Smart Filters &amp; Flexible Exports** — Sync groups across Apple Lists, Google Labels, and Microsoft Categories; build rule-based **Smart Views**; and export `.vcf`, `.csv`, **`.ics` birthday/anniversary calendars**, **printable contact lists**, or **3-column mailing labels**.
-- **Smart Fill &amp; Guided Imports** — Paste raw email signatures or text into **Smart Fill** (available from **+ New** or the Menu Bar) to extract fields, or import `.vcf`, `.csv`, and LinkedIn `Connections.csv` files (matched by name and profile URL).
+- **Smart Fill &amp; Guided Imports** — Paste raw email signatures or text into **Smart Fill** (available from **+ New** or the Menu Bar) to extract fields, or import `.vcf` (including vCard 3.0 `LABEL` addresses), `.csv` (with spreadsheet formula neutralization on export), and LinkedIn `Connections.csv` files without dropping similarly named contacts that have distinct emails or phones.
 - **Customizable Table &amp; Density** — Drag-to-reorder, sortable, filterable, and resizable columns, **Comfy** and **Compact** row spacing, and an A–Z jump bar.
-- **Keyboard-First, Themeable &amp; AI/MCP Ready** — Instant search (`⌘K` / `/`), quick-create (`n`), **Light / Dark / Auto** themes, and a companion headless CLI + sandboxed **40-tool MCP server** (`contactscraft-cli mcp`) with standard tool safety annotations.
+- **Keyboard-First, Themeable &amp; AI/MCP Ready** — Instant search (`⌘K` / `/`), quick-create (`n`), **Light / Dark / Auto** themes, and a companion headless CLI + sandboxed **40-tool MCP server** (`contactscraft-cli mcp` over `stdio` or hardened loopback HTTP `--http-bind 127.0.0.1:<port>`) with standard tool safety annotations.
 
 ---
 
