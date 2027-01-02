@@ -779,7 +779,7 @@ impl ContactsCraftApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &Context) {
-        let wants_kb = ctx.egui_wants_keyboard_input();
+        let wants_kb = ctx.text_edit_focused();
         let mut cmd_k = false;
         let mut cmd_z = false;
         let mut cmd_redo = false;
@@ -796,8 +796,30 @@ impl ContactsCraftApp {
         let mut non_shift_modifier = false;
 
         ctx.input(|i| {
-            any_modifier = i.modifiers.any();
-            non_shift_modifier = i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt;
+            any_modifier = i.modifiers.any()
+                || i.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        Event::Key {
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.any()
+                    )
+                });
+            non_shift_modifier = i.modifiers.command
+                || i.modifiers.ctrl
+                || i.modifiers.alt
+                || i.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        Event::Key {
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command || modifiers.ctrl || modifiers.alt
+                    )
+                });
             cmd_k = i.modifiers.command && i.key_pressed(Key::K);
             cmd_z = i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z);
             cmd_redo = (i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::Z))

@@ -1325,3 +1325,97 @@ fn wave7_avatar_cache_is_bounded_and_uses_byte_hash_when_hash_missing() {
     let _ = cache.texture_for(&ctx, &c);
     assert_eq!(cache.len(), 2);
 }
+
+#[test]
+fn automated_ui_smoke_shortcuts_esc_focus_and_all_views() -> Result<(), Box<dyn std::error::Error>>
+{
+    fn press_key(
+        ctx: &Context,
+        app: &mut ContactsCraftApp,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.render(ui));
+        output.textures_delta.clear();
+        render_once(ctx, app);
+    }
+
+    let ctx = Context::default();
+    let mut app = seeded_app()?;
+    render_once(&ctx, &mut app);
+
+    // UI-07: shortcuts do not fire while a modal is open; SEC-07: Esc clears secrets.
+    app.open_modal(ActiveModal::AddAccount);
+    app.ui_state_mut().account_draft.app_password = "synthetic-app-password".to_owned();
+    app.ui_state_mut().account_draft.oauth_client_secret = "synthetic-oauth-secret".to_owned();
+    app.ui_state_mut().account_draft.manual_access_token = "synthetic-token".to_owned();
+    render_once(&ctx, &mut app);
+
+    press_key(&ctx, &mut app, egui::Key::N, egui::Modifiers::NONE);
+    assert!(app.ui_state().inspector.is_none());
+    press_key(&ctx, &mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(app.ui_state().active_modal, ActiveModal::AddAccount);
+
+    press_key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(app.ui_state().active_modal, ActiveModal::None);
+    assert!(app.ui_state().account_draft.app_password.is_empty());
+    assert!(app.ui_state().account_draft.oauth_client_secret.is_empty());
+    assert!(app.ui_state().account_draft.manual_access_token.is_empty());
+
+    // UI-07: single-key shortcut ignored when modifier is held.
+    press_key(&ctx, &mut app, egui::Key::N, egui::Modifiers::ALT);
+    assert!(app.ui_state().inspector.is_none());
+
+    // UI-06: keyboard row navigation moves focus forward/backward and clears scroll_to_focused.
+    app.ui_state_mut().nav = NavSection::AllContacts;
+    app.ui_state_mut().search_query.clear();
+    render_once(&ctx, &mut app);
+    assert!(app.ui_state().contacts.len() >= 2);
+
+    press_key(&ctx, &mut app, egui::Key::J, egui::Modifiers::NONE);
+    let first_focus = app.ui_state().focused_contact_id;
+    assert!(first_focus.is_some());
+    assert!(!app.ui_state().scroll_to_focused);
+
+    press_key(&ctx, &mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
+    let second_focus = app.ui_state().focused_contact_id;
+    assert!(second_focus.is_some());
+    assert_ne!(second_focus, first_focus);
+    assert!(!app.ui_state().scroll_to_focused);
+
+    press_key(&ctx, &mut app, egui::Key::K, egui::Modifiers::NONE);
+    assert_eq!(app.ui_state().focused_contact_id, first_focus);
+
+    // Full view x theme x viewport smoke matrix.
+    let sections = [
+        NavSection::AllContacts,
+        NavSection::Dashboard,
+        NavSection::SyncSources,
+        NavSection::Duplicates,
+        NavSection::Hygiene,
+        NavSection::Backups,
+        NavSection::Trash,
+        NavSection::Activity,
+    ];
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        app.ui_state_mut().theme_mode = mode;
+        for (w, h) in [(1280.0, 800.0), (900.0, 640.0)] {
+            for section in &sections {
+                app.ui_state_mut().nav = section.clone();
+                render_at_size(&ctx, &mut app, w, h);
+            }
+        }
+    }
+    Ok(())
+}

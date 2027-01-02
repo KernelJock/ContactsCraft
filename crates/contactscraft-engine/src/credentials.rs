@@ -10,7 +10,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use contactscraft_sync::ProviderCredentials;
 use sha2::{Digest, Sha256};
-#[cfg(unix)]
 use uuid::Uuid;
 
 use crate::commands::EngineError;
